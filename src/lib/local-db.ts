@@ -25,6 +25,16 @@ type BatchRow = { id: number; product_id: number; batch_code: string; initial_qu
 type MovementRow = { id: number; product_id: number; batch_id: number | null; type: string; quantity: number; note: string | null; happened_at: string };
 type SettingRow = { id: number; expiry_alert_days: number };
 
+function compareBatchPriority(a: BatchRow, b: BatchRow) {
+  if (a.expiry_date !== b.expiry_date) {
+    if (!a.expiry_date) return 1;
+    if (!b.expiry_date) return -1;
+    const expiryOrder = a.expiry_date.localeCompare(b.expiry_date);
+    if (expiryOrder) return expiryOrder;
+  }
+  return a.received_date.localeCompare(b.received_date) || a.id - b.id;
+}
+
 let sqlPromise: Promise<{ default: import("sql.js").InitSqlJsStatic }> | null = null;
 let dbPromise: Promise<Database> | null = null;
 
@@ -127,7 +137,7 @@ function computeDashboard(db: Database): DashboardData {
   const alerts: InventoryAlert[] = [];
 
   const products: InventoryProduct[] = allProducts.map((product) => {
-    const productBatches = allBatches.filter((batch) => batch.product_id === product.id && batch.quantity > 0.000001);
+    const productBatches = allBatches.filter((batch) => batch.product_id === product.id && batch.quantity > 0.000001).sort(compareBatchPriority);
     const quantity = round(productBatches.reduce((sum, batch) => sum + batch.quantity, 0));
     const averageMonthly = round(
       allMovements
@@ -288,6 +298,11 @@ function checkDates(receivedDate: string, expiryDate: string | null) {
   if (expiryDate && expiryDate < receivedDate) throw new Error("Expiry date cannot be before the received date.");
 }
 
+function getExpiryDate(input: Record<string, unknown>) {
+  if (input.noExpiryDate === "on" || input.noExpiryDate === true) return null;
+  return validDate(input.expiryDate, "Expiry date")!;
+}
+
 export async function loadLocalDashboard(): Promise<DashboardData> {
   const db = await openLocalDatabase();
   return computeDashboard(db);
@@ -308,7 +323,7 @@ export async function performLocalAction(input: Record<string, unknown>): Promis
       const reorderLevel = positive(input.reorderLevel ?? 0, "Reorder level", true);
       const initialQuantity = positive(input.quantity === "" ? 0 : input.quantity ?? 0, "Starting quantity", true);
       const receivedDate = validDate(input.receivedDate || todayString(), "Received date")!;
-      const expiryDate = validDate(input.expiryDate, "Expiry date", true);
+      const expiryDate = getExpiryDate(input);
       checkDates(receivedDate, expiryDate);
       if (queryAll(db, "SELECT id FROM products WHERE sku = ? LIMIT 1", [sku]).length) throw new Error("A product with this SKU already exists.");
       execute(db, "INSERT INTO products (name, sku, category, unit, unit_cost, reorder_level, image, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)", [name, sku, category, unit, unitCost, reorderLevel, nowIso()]);
@@ -342,7 +357,7 @@ export async function performLocalAction(input: Record<string, unknown>): Promis
       const id = productId(input.productId);
       const quantity = positive(input.quantity, "Quantity");
       const receivedDate = validDate(input.receivedDate || todayString(), "Received date")!;
-      const expiryDate = validDate(input.expiryDate, "Expiry date", true);
+      const expiryDate = getExpiryDate(input);
       checkDates(receivedDate, expiryDate);
       if (!queryAll(db, "SELECT id FROM products WHERE id = ? LIMIT 1", [id]).length) throw new Error("Product not found.");
       execute(db, "INSERT INTO batches (product_id, batch_code, initial_quantity, quantity, received_date, expiry_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [id, batchCode(input.batchCode), quantity, quantity, receivedDate, expiryDate, nowIso()]);
@@ -354,7 +369,7 @@ export async function performLocalAction(input: Record<string, unknown>): Promis
       const quantity = positive(input.quantity, "Quantity");
       const product = queryAll<{ unit: string }>(db, "SELECT unit FROM products WHERE id = ? LIMIT 1", [id])[0];
       if (!product) throw new Error("Product not found.");
-      const available = queryAll<BatchRow>(db, "SELECT * FROM batches WHERE product_id = ? AND quantity > 0 ORDER BY received_date ASC, id ASC", [id]);
+      const available = queryAll<BatchRow>(db, "SELECT * FROM batches WHERE product_id = ? AND quantity > 0", [id]).sort(compareBatchPriority);
       const total = round(available.reduce((sum, batch) => sum + batch.quantity, 0));
       if (quantity > total + 0.000001) throw new Error(`Not enough stock. Only ${total} ${product.unit} available.`);
       let remaining = quantity;

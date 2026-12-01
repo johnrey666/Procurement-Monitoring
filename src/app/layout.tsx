@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Stockroom — local inventory",
-  description: "Private, local-first inventory with FIFO batch tracking and expiry alerts.",
+  description: "Private, local-first inventory with first-expiring, first-out batch tracking and expiry alerts.",
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon.svg", apple: "/icon.svg" },
 };

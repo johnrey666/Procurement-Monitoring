@@ -55,7 +55,7 @@ export default function AuthGate() {
         <div className="login-story-copy">
           <span className="login-kicker"><ShieldCheck size={14} /> PRIVATE ON THIS DEVICE</span>
           <h1>Your stockroom,<br />right where you left it.</h1>
-          <p>Simple inventory, FIFO batch tracking, and expiry alerts — all saved locally on this device.</p>
+          <p>Simple inventory, expiry-first batch tracking, and alerts — all saved locally on this device.</p>
           <div className="login-features">
             <div><CheckCircle2 size={17} /><span>First in, first out built in</span></div>
             <div><CheckCircle2 size={17} /><span>Expiry and low-stock alerts</span></div>
