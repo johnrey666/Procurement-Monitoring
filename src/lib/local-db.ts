@@ -1,0 +1,399 @@
+"use client";
+
+import type { Database } from "sql.js";
+import { get, set } from "idb-keyval";
+import type { DashboardData, InventoryAlert, InventoryBatch, InventoryProduct, MonthMovement, ProductStatus } from "./types";
+
+const DB_KEY = "stockroom-local-sqlite-v1";
+const DAY = 86_400_000;
+const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+const todayString = () => new Date().toISOString().slice(0, 10);
+const nowIso = () => new Date().toISOString();
+const dateOffset = (days: number) => {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + days)).toISOString().slice(0, 10);
+};
+const daysUntil = (date: string) => {
+  const now = new Date();
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Math.round((new Date(`${date}T00:00:00Z`).getTime() - today) / DAY);
+};
+
+type Row = Record<string, unknown>;
+type ProductRow = { id: number; name: string; sku: string; category: string; unit: string; unit_cost: number; reorder_level: number; image: string | null };
+type BatchRow = { id: number; product_id: number; batch_code: string; initial_quantity: number; quantity: number; received_date: string; expiry_date: string | null };
+type MovementRow = { id: number; product_id: number; batch_id: number | null; type: string; quantity: number; note: string | null; happened_at: string };
+type SettingRow = { id: number; expiry_alert_days: number };
+
+let sqlPromise: Promise<{ default: import("sql.js").InitSqlJsStatic }> | null = null;
+let dbPromise: Promise<Database> | null = null;
+
+function queryAll<T = Row>(db: Database, sql: string, values: unknown[] = []): T[] {
+  const statement = db.prepare(sql);
+  if (values.length) statement.bind(values as never[]);
+  const rows: T[] = [];
+  while (statement.step()) rows.push(statement.getAsObject() as unknown as T);
+  statement.free();
+  return rows;
+}
+
+function execute(db: Database, sql: string, values: unknown[] = []) {
+  db.run(sql, values as never[]);
+}
+
+function lastId(db: Database) {
+  const result = db.exec("SELECT last_insert_rowid() AS id");
+  return Number(result[0]?.values[0]?.[0] ?? 0);
+}
+
+function initialize(db: Database) {
+  db.run("PRAGMA foreign_keys = ON");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      sku TEXT NOT NULL UNIQUE,
+      category TEXT NOT NULL,
+      unit TEXT NOT NULL,
+      unit_cost REAL NOT NULL DEFAULT 0,
+      reorder_level REAL NOT NULL DEFAULT 0,
+      image TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS batches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      batch_code TEXT NOT NULL,
+      initial_quantity REAL NOT NULL,
+      quantity REAL NOT NULL,
+      received_date TEXT NOT NULL,
+      expiry_date TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS movements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      batch_id INTEGER REFERENCES batches(id) ON DELETE SET NULL,
+      type TEXT NOT NULL,
+      quantity REAL NOT NULL,
+      note TEXT,
+      happened_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      expiry_alert_days INTEGER NOT NULL DEFAULT 30
+    );
+    INSERT OR IGNORE INTO settings (id, expiry_alert_days) VALUES (1, 30);
+  `);
+}
+
+async function persist(db: Database) {
+  const bytes = db.export();
+  await set(DB_KEY, bytes);
+}
+
+export async function openLocalDatabase(): Promise<Database> {
+  if (!dbPromise) {
+    dbPromise = (async () => {
+      if (!sqlPromise) sqlPromise = import("sql.js");
+      const imported = await sqlPromise;
+      const initSql = imported?.default;
+      if (!initSql) throw new Error("SQLite could not be loaded on this device.");
+      const saved = await get<unknown>(DB_KEY);
+      let bytes: Uint8Array | undefined;
+      if (saved instanceof Uint8Array) bytes = saved;
+      else if (saved instanceof ArrayBuffer) bytes = new Uint8Array(saved);
+      const sql = await initSql({ locateFile: () => "/sql/sql-wasm.wasm" });
+      const database = bytes ? new sql.Database(bytes) : new sql.Database();
+      initialize(database);
+      if (!bytes) await persist(database);
+      return database;
+    })().catch((error) => {
+      dbPromise = null;
+      throw error;
+    });
+  }
+  return dbPromise;
+}
+
+function computeDashboard(db: Database): DashboardData {
+  const allProducts = queryAll<ProductRow>(db, "SELECT * FROM products ORDER BY id ASC");
+  const allBatches = queryAll<BatchRow>(db, "SELECT * FROM batches ORDER BY received_date ASC, id ASC");
+  const allMovements = queryAll<MovementRow>(db, "SELECT * FROM movements ORDER BY happened_at DESC, id DESC");
+  const settingRows = queryAll<SettingRow>(db, "SELECT * FROM settings WHERE id = 1 LIMIT 1");
+  const expiryAlertDays = settingRows[0]?.expiry_alert_days ?? 30;
+  const now = Date.now();
+  const since = now - 90 * DAY;
+  const alerts: InventoryAlert[] = [];
+
+  const products: InventoryProduct[] = allProducts.map((product) => {
+    const productBatches = allBatches.filter((batch) => batch.product_id === product.id && batch.quantity > 0.000001);
+    const quantity = round(productBatches.reduce((sum, batch) => sum + batch.quantity, 0));
+    const averageMonthly = round(
+      allMovements
+        .filter((movement) => movement.product_id === product.id && movement.type === "used" && new Date(movement.happened_at).getTime() >= since && new Date(movement.happened_at).getTime() <= now)
+        .reduce((sum, movement) => sum + movement.quantity, 0) / 3,
+    );
+    let cumulativeStock = 0;
+    const batches: InventoryBatch[] = productBatches.map((batch) => {
+      cumulativeStock += batch.quantity;
+      const days = batch.expiry_date ? daysUntil(batch.expiry_date) : null;
+      const atRisk = days === null ? 0 : round(Math.min(batch.quantity, Math.max(0, cumulativeStock - (averageMonthly / 30) * Math.max(0, days))));
+      if (days !== null && days <= expiryAlertDays) {
+        alerts.push({
+          id: `expiry-${batch.id}`,
+          type: days < 0 ? "expired" : "expiring",
+          productId: product.id,
+          productName: product.name,
+          image: product.image,
+          unit: product.unit,
+          batchCode: batch.batch_code,
+          expiryDate: batch.expiry_date!,
+          daysUntilExpiry: days,
+          atRisk,
+          quantity: round(batch.quantity),
+        });
+      }
+      return {
+        id: batch.id,
+        batchCode: batch.batch_code,
+        quantity: round(batch.quantity),
+        initialQuantity: round(batch.initial_quantity),
+        receivedDate: batch.received_date,
+        expiryDate: batch.expiry_date,
+        daysUntilExpiry: days,
+        atRisk,
+      };
+    });
+    const expired = batches.some((batch) => batch.daysUntilExpiry !== null && batch.daysUntilExpiry < 0);
+    const expiring = batches.some((batch) => batch.daysUntilExpiry !== null && batch.daysUntilExpiry <= expiryAlertDays);
+    const low = quantity <= product.reorder_level;
+    if (low) alerts.push({ id: `low-${product.id}`, type: "low", productId: product.id, productName: product.name, image: product.image, unit: product.unit, quantity, reorderLevel: product.reorder_level });
+    const nextExpiry = batches.filter((batch) => batch.expiryDate).sort((a, b) => a.expiryDate!.localeCompare(b.expiryDate!))[0];
+    const status: ProductStatus = expired ? "expired" : expiring ? "expiring" : low ? "low" : "healthy";
+    return {
+      id: product.id,
+      name: product.name,
+      sku: product.sku,
+      category: product.category,
+      unit: product.unit,
+      unitCost: product.unit_cost,
+      reorderLevel: product.reorder_level,
+      image: product.image,
+      quantity,
+      averageMonthly,
+      status,
+      nextExpiry: nextExpiry?.expiryDate ?? null,
+      nextExpiryDays: nextExpiry?.daysUntilExpiry ?? null,
+      batches,
+    };
+  });
+
+  const rank = { expired: 0, expiring: 1, low: 2 };
+  alerts.sort((a, b) => rank[a.type] - rank[b.type] || (a.daysUntilExpiry ?? 0) - (b.daysUntilExpiry ?? 0));
+
+  const monthly: MonthMovement[] = Array.from({ length: 6 }, (_, index) => {
+    const month = new Date(Date.UTC(nowDate().getUTCFullYear(), nowDate().getUTCMonth() - (5 - index), 1));
+    const rows = allMovements.filter((movement) => {
+      const time = new Date(movement.happened_at).getTime();
+      const date = new Date(time);
+      return date.getUTCFullYear() === month.getUTCFullYear() && date.getUTCMonth() === month.getUTCMonth() && time <= now;
+    });
+    return {
+      label: month.toLocaleString("en-US", { month: "short", timeZone: "UTC" }),
+      received: round(rows.filter((row) => row.type === "received").reduce((sum, row) => sum + row.quantity, 0)),
+      used: round(rows.filter((row) => row.type === "used").reduce((sum, row) => sum + row.quantity, 0)),
+    };
+  });
+
+  const productLookup = new Map(allProducts.map((product) => [product.id, product]));
+  const batchLookup = new Map(allBatches.map((batch) => [batch.id, batch.batch_code]));
+  const movements = allMovements.slice(0, 150).map((movement) => {
+    const product = productLookup.get(movement.product_id);
+    return {
+      id: movement.id,
+      productId: movement.product_id,
+      productName: product?.name ?? "Removed product",
+      image: product?.image ?? null,
+      unit: product?.unit ?? "",
+      type: movement.type,
+      quantity: round(movement.quantity),
+      batchCode: movement.batch_id ? batchLookup.get(movement.batch_id) ?? null : null,
+      note: movement.note,
+      happenedAt: movement.happened_at,
+    };
+  });
+
+  return {
+    products,
+    alerts,
+    movements,
+    monthly,
+    settings: { expiryAlertDays },
+    stats: {
+      totalProducts: products.length,
+      totalValue: round(products.reduce((sum, product) => sum + product.quantity * product.unitCost, 0)),
+      lowStockCount: products.filter((product) => product.quantity <= product.reorderLevel).length,
+      expiringBatchCount: alerts.filter((alert) => alert.type !== "low").length,
+      categoryCount: new Set(products.map((product) => product.category)).size,
+      healthyCount: products.filter((product) => product.status === "healthy").length,
+      lowOnlyCount: products.filter((product) => product.status === "low").length,
+      expiringProductCount: products.filter((product) => product.status === "expired" || product.status === "expiring").length,
+      receivedThisMonth: monthly[5]?.received ?? 0,
+      usedThisMonth: monthly[5]?.used ?? 0,
+    },
+  };
+}
+
+function nowDate() {
+  return new Date();
+}
+
+function text(value: unknown, name: string, max = 140) {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${name} is required.`);
+  if (value.trim().length > max) throw new Error(`${name} is too long.`);
+  return value.trim();
+}
+
+function positive(value: unknown, name: string, allowZero = false) {
+  if (value === "" || value === null || value === undefined) throw new Error(`${name} is required.`);
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || (!allowZero && number === 0) || number > 10_000_000) throw new Error(`${name} must be ${allowZero ? "zero or greater" : "greater than zero"}.`);
+  const rounded = round(number);
+  if (!allowZero && rounded <= 0) throw new Error(`${name} must be at least 0.01.`);
+  return rounded;
+}
+
+function validDate(value: unknown, name: string, optional = false): string | null {
+  if ((value === "" || value === null || value === undefined) && optional) return null;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error(`Please enter a valid ${name.toLowerCase()}.`);
+  const parsed = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) throw new Error(`Please enter a valid ${name.toLowerCase()}.`);
+  return value;
+}
+
+function productId(value: unknown) {
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) throw new Error("Please select a product.");
+  return id;
+}
+
+function batchCode(value: unknown) {
+  if (typeof value === "string" && value.trim()) return text(value, "Batch number", 80);
+  return `B-${todayString().replaceAll("-", "")}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+}
+
+function checkDates(receivedDate: string, expiryDate: string | null) {
+  if (receivedDate > todayString()) throw new Error("Received date cannot be in the future.");
+  if (expiryDate && expiryDate < receivedDate) throw new Error("Expiry date cannot be before the received date.");
+}
+
+export async function loadLocalDashboard(): Promise<DashboardData> {
+  const db = await openLocalDatabase();
+  return computeDashboard(db);
+}
+
+export async function performLocalAction(input: Record<string, unknown>): Promise<DashboardData> {
+  const db = await openLocalDatabase();
+  let committed = false;
+  db.run("BEGIN");
+  try {
+    const action = input.action;
+    if (action === "create-product") {
+      const name = text(input.name, "Product name");
+      const sku = text(input.sku, "SKU", 60).toUpperCase();
+      const category = text(input.category, "Category", 80);
+      const unit = text(input.unit, "Unit", 30);
+      const unitCost = positive(input.unitCost ?? 0, "Unit cost", true);
+      const reorderLevel = positive(input.reorderLevel ?? 0, "Reorder level", true);
+      const initialQuantity = positive(input.quantity === "" ? 0 : input.quantity ?? 0, "Starting quantity", true);
+      const receivedDate = validDate(input.receivedDate || todayString(), "Received date")!;
+      const expiryDate = validDate(input.expiryDate, "Expiry date", true);
+      checkDates(receivedDate, expiryDate);
+      if (queryAll(db, "SELECT id FROM products WHERE sku = ? LIMIT 1", [sku]).length) throw new Error("A product with this SKU already exists.");
+      execute(db, "INSERT INTO products (name, sku, category, unit, unit_cost, reorder_level, image, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)", [name, sku, category, unit, unitCost, reorderLevel, nowIso()]);
+      const productRef = lastId(db);
+      if (initialQuantity > 0) {
+        execute(db, "INSERT INTO batches (product_id, batch_code, initial_quantity, quantity, received_date, expiry_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [productRef, batchCode(input.batchCode), initialQuantity, initialQuantity, receivedDate, expiryDate, nowIso()]);
+        execute(db, "INSERT INTO movements (product_id, batch_id, type, quantity, note, happened_at) VALUES (?, ?, 'received', ?, ?, ?)", [productRef, lastId(db), initialQuantity, "Opening stock", nowIso()]);
+      }
+    } else if (action === "update-product") {
+      const id = productId(input.productId);
+      const name = text(input.name, "Product name");
+      const sku = text(input.sku, "SKU", 60).toUpperCase();
+      const category = text(input.category, "Category", 80);
+      const unit = text(input.unit, "Unit", 30);
+      const unitCost = positive(input.unitCost ?? 0, "Unit cost", true);
+      const reorderLevel = positive(input.reorderLevel ?? 0, "Reorder level", true);
+      if (!queryAll(db, "SELECT id FROM products WHERE id = ? LIMIT 1", [id]).length) throw new Error("Product not found.");
+      const matches = queryAll<{ id: number }>(db, "SELECT id FROM products WHERE sku = ? LIMIT 1", [sku]);
+      if (matches.length && matches[0].id !== id) throw new Error("A product with this SKU already exists.");
+      execute(db, "UPDATE products SET name = ?, sku = ?, category = ?, unit = ?, unit_cost = ?, reorder_level = ? WHERE id = ?", [name, sku, category, unit, unitCost, reorderLevel, id]);
+    } else if (action === "delete-product") {
+      const id = productId(input.productId);
+      execute(db, "DELETE FROM movements WHERE product_id = ?", [id]);
+      execute(db, "DELETE FROM batches WHERE product_id = ?", [id]);
+      execute(db, "DELETE FROM products WHERE id = ?", [id]);
+    } else if (action === "clear-all") {
+      execute(db, "DELETE FROM movements");
+      execute(db, "DELETE FROM batches");
+      execute(db, "DELETE FROM products");
+    } else if (action === "receive") {
+      const id = productId(input.productId);
+      const quantity = positive(input.quantity, "Quantity");
+      const receivedDate = validDate(input.receivedDate || todayString(), "Received date")!;
+      const expiryDate = validDate(input.expiryDate, "Expiry date", true);
+      checkDates(receivedDate, expiryDate);
+      if (!queryAll(db, "SELECT id FROM products WHERE id = ? LIMIT 1", [id]).length) throw new Error("Product not found.");
+      execute(db, "INSERT INTO batches (product_id, batch_code, initial_quantity, quantity, received_date, expiry_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [id, batchCode(input.batchCode), quantity, quantity, receivedDate, expiryDate, nowIso()]);
+      const batchRef = lastId(db);
+      const note = typeof input.note === "string" && input.note.trim() ? input.note.trim().slice(0, 300) : "Stock received";
+      execute(db, "INSERT INTO movements (product_id, batch_id, type, quantity, note, happened_at) VALUES (?, ?, 'received', ?, ?, ?)", [id, batchRef, quantity, note, nowIso()]);
+    } else if (action === "use") {
+      const id = productId(input.productId);
+      const quantity = positive(input.quantity, "Quantity");
+      const product = queryAll<{ unit: string }>(db, "SELECT unit FROM products WHERE id = ? LIMIT 1", [id])[0];
+      if (!product) throw new Error("Product not found.");
+      const available = queryAll<BatchRow>(db, "SELECT * FROM batches WHERE product_id = ? AND quantity > 0 ORDER BY received_date ASC, id ASC", [id]);
+      const total = round(available.reduce((sum, batch) => sum + batch.quantity, 0));
+      if (quantity > total + 0.000001) throw new Error(`Not enough stock. Only ${total} ${product.unit} available.`);
+      let remaining = quantity;
+      for (const batch of available) {
+        if (remaining <= 0.000001) break;
+        if (batch.expiry_date && batch.expiry_date < todayString()) throw new Error(`Batch ${batch.batch_code} has expired. Discard it from the batch details before recording usage.`);
+        const used = round(Math.min(batch.quantity, remaining));
+        execute(db, "UPDATE batches SET quantity = ? WHERE id = ?", [round(batch.quantity - used), batch.id]);
+        const note = typeof input.note === "string" && input.note.trim() ? input.note.trim().slice(0, 300) : "Stock used";
+        execute(db, "INSERT INTO movements (product_id, batch_id, type, quantity, note, happened_at) VALUES (?, ?, 'used', ?, ?, ?)", [id, batch.id, used, note, nowIso()]);
+        remaining = round(remaining - used);
+      }
+    } else if (action === "discard") {
+      const id = productId(input.productId);
+      const batchId = productId(input.batchId);
+      const batch = queryAll<BatchRow>(db, "SELECT * FROM batches WHERE id = ? AND product_id = ? LIMIT 1", [batchId, id])[0];
+      if (!batch || batch.quantity <= 0) throw new Error("Batch not found or already empty.");
+      if (!batch.expiry_date || batch.expiry_date >= todayString()) throw new Error("Only expired batches can be discarded here.");
+      execute(db, "UPDATE batches SET quantity = 0 WHERE id = ?", [batchId]);
+      execute(db, "INSERT INTO movements (product_id, batch_id, type, quantity, note, happened_at) VALUES (?, ?, 'discarded', ?, ?, ?)", [id, batchId, batch.quantity, "Expired stock discarded", nowIso()]);
+    } else if (action === "settings") {
+      const days = Number(input.expiryAlertDays);
+      if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error("Alert window must be between 1 and 365 days.");
+      execute(db, "UPDATE settings SET expiry_alert_days = ? WHERE id = 1", [days]);
+    } else {
+      throw new Error("Unknown action.");
+    }
+    db.run("COMMIT");
+    committed = true;
+    await persist(db);
+    return computeDashboard(db);
+  } catch (error) {
+    if (!committed) db.run("ROLLBACK");
+    throw error;
+  }
+}
+
+export async function exportDatabaseFile(): Promise<Blob> {
+  const db = await openLocalDatabase();
+  const bytes = db.export().slice();
+  return new Blob([bytes.buffer as ArrayBuffer], { type: "application/x-sqlite3" });
+}
