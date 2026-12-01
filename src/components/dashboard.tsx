@@ -68,6 +68,7 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
   const [statusFilter, setStatusFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [activityFilter, setActivityFilter] = useState("all");
+  const [activityProductFilter, setActivityProductFilter] = useState("all");
   const [activityLimit, setActivityLimit] = useState(20);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -168,7 +169,10 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
     const statusMatch = statusFilter === "all" || (statusFilter === "low" ? product.quantity <= product.reorderLevel : statusFilter === "expiring" ? product.status === "expiring" || product.status === "expired" : product.status === statusFilter);
     return match && categoryMatch && statusMatch;
   });
-  const filteredMovements = data.movements.filter((movement) => activityFilter === "all" || movement.type === activityFilter);
+  const filteredMovements = data.movements.filter((movement) =>
+    (activityFilter === "all" || movement.type === activityFilter) &&
+    (activityProductFilter === "all" || String(movement.productId) === activityProductFilter),
+  );
   const prettyDate = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
 
   useEffect(() => {
@@ -227,7 +231,7 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
           <section className="panel full-list-panel"><div className="panel-heading"><div><h2>All alerts <span className="count-badge">{data.alerts.length}</span></h2><p>Click an alert to see its product and batches</p></div></div><AlertRows alerts={data.alerts} onDetails={(id) => openModal("detail", id)} /></section></>}
         {view === "activity" && <><div className="page-intro inner-intro"><div><div className="page-kicker"><span /> WORKSPACE <i> / </i> STOCK ACTIVITY</div><h1>Stock activity</h1><p>Every stock movement, in one tidy timeline.</p></div><div className="intro-actions"><button className="button button-secondary" onClick={() => openModal("use")}><ArrowUpRight size={16} /> Log usage</button><button className="button button-primary" onClick={() => openModal("receive")}><Plus size={17} /> Add stock</button></div></div>
           <div className="activity-page-grid"><MovementChart monthly={data.monthly} onViewActivity={() => document.getElementById("activity-history")?.scrollIntoView({ behavior: "smooth" })} /><div className="activity-explainer"><span><ArrowDownUp size={20} /></span><h2>Every movement matters.</h2><p>Keep your records up to date by receiving stock when it arrives and logging usage as you go.</p><div><strong>{number(data.stats.receivedThisMonth)}</strong><small>received this month</small></div><div><strong>{number(data.stats.usedThisMonth)}</strong><small>used this month</small></div></div></div>
-          <section className="panel full-list-panel activity-history" id="activity-history"><div className="panel-heading"><div><h2>Activity history</h2><p>Your most recent stock movements</p></div><div className="activity-filters">{[["all", "All"], ["received", "Received"], ["used", "Used"], ["discarded", "Discarded"]].map(([value, label]) => <button key={value} className={activityFilter === value ? "active" : ""} onClick={() => { setActivityFilter(value); setActivityLimit(20); }}>{label}</button>)}</div></div><ActivityRows movements={filteredMovements} onDetails={(id) => openModal("detail", id)} limit={activityLimit} />{activityLimit < filteredMovements.length && <button className="panel-bottom-link" onClick={() => setActivityLimit((limit) => limit + 20)}>Show more activity <ArrowRight size={14} /></button>}</section></>}
+          <section className="panel full-list-panel activity-history" id="activity-history"><div className="panel-heading"><div><h2>Activity history</h2><p>Your most recent stock movements</p></div><div className="activity-history-controls"><select className="activity-product-filter" aria-label="Filter by product" value={activityProductFilter} onChange={(event) => { setActivityProductFilter(event.target.value); setActivityLimit(20); }}><option value="all">All products</option>{data.products.map((product) => <option key={product.id} value={String(product.id)}>{product.name}</option>)}</select><div className="activity-filters">{[["all", "All"], ["received", "Received"], ["used", "Used"], ["discarded", "Discarded"]].map(([value, label]) => <button key={value} className={activityFilter === value ? "active" : ""} onClick={() => { setActivityFilter(value); setActivityLimit(20); }}>{label}</button>)}</div></div></div><ActivityRows movements={filteredMovements} onDetails={(id) => openModal("detail", id)} limit={activityLimit} emptyMessage="No movements match these filters." />{activityLimit < filteredMovements.length && <button className="panel-bottom-link" onClick={() => setActivityLimit((limit) => limit + 20)}>Show more activity <ArrowRight size={14} /></button>}</section></>}
       </main>
     </div>
     {toast && <div className="toast" role="status"><CheckCircle2 size={18} />{toast}</div>}

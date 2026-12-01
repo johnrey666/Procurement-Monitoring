@@ -218,7 +218,7 @@ function computeDashboard(db: Database): DashboardData {
 
   const productLookup = new Map(allProducts.map((product) => [product.id, product]));
   const batchLookup = new Map(allBatches.map((batch) => [batch.id, batch.batch_code]));
-  const movements = allMovements.slice(0, 150).map((movement) => {
+  const movements = allMovements.map((movement) => {
     const product = productLookup.get(movement.product_id);
     return {
       id: movement.id,

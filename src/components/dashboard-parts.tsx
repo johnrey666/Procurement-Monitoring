@@ -30,16 +30,14 @@ export function expiryLabel(days: number | null) {
   if (days === 1) return "Expires tomorrow";
   return `In ${days} days`;
 }
-export function relativeTime(value: string) {
-  const minutes = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 60_000));
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days === 1) return "Yesterday";
-  if (days < 7) return `${days}d ago`;
-  return new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+export function activityDateTime(value: string) {
+  return new Date(value).toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 export function ProductImage({ product, size = "normal" }: { product: { image: string | null; name?: string; productName?: string }; size?: "normal" | "small" | "large" }) {
@@ -155,13 +153,13 @@ export function AttentionCard({ alerts, onDetails, onViewAll }: { alerts: Invent
   return <section className="panel attention-card"><div className="panel-heading"><div><h2>Needs attention <span className="attention-count">{alerts.length}</span></h2><p>A few things to keep an eye on</p></div><span className="attention-heading-icon"><AlertCircle size={16} /></span></div><AlertRows alerts={alerts} onDetails={onDetails} limit={3} /><button className="panel-bottom-link" onClick={onViewAll}>View all alerts <ArrowRight size={14} /></button></section>;
 }
 
-export function ActivityRows({ movements, onDetails, limit }: { movements: InventoryMovement[]; onDetails: (id: number) => void; limit?: number }) {
+export function ActivityRows({ movements, onDetails, limit, emptyMessage = "No activity yet." }: { movements: InventoryMovement[]; onDetails: (id: number) => void; limit?: number; emptyMessage?: string }) {
   const visible = limit ? movements.slice(0, limit) : movements;
-  if (!visible.length) return <div className="empty-alerts"><Clock3 size={24} /><strong>No activity yet</strong><span>Stock movements will appear here.</span></div>;
+  if (!visible.length) return <div className="empty-alerts"><Clock3 size={24} /><strong>{emptyMessage}</strong><span>Stock movements will appear here.</span></div>;
   return <div className="activity-list">{visible.map((movement) => <button className="activity-row" key={movement.id} onClick={() => onDetails(movement.productId)}>
     <span className={`activity-icon ${movement.type === "received" ? "activity-in" : movement.type === "discarded" ? "activity-discarded" : "activity-out"}`}>{movement.type === "received" ? <ArrowDownLeft size={15} /> : <ArrowUpRight size={15} />}</span>
-    <span className="activity-copy"><strong>{movement.productName}</strong><span>{movement.type === "received" ? "Stock received" : movement.type === "discarded" ? "Stock discarded" : "Stock used"} {movement.batchCode ? `· ${movement.batchCode}` : ""}</span></span>
-    <span className="activity-meta"><strong className={movement.type === "received" ? "positive-amount" : ""}>{movement.type === "received" ? "+" : "−"}{number(movement.quantity)} {movement.unit}</strong><small suppressHydrationWarning>{relativeTime(movement.happenedAt)}</small></span>
+    <span className="activity-copy"><strong>{movement.productName}</strong><span>{movement.type === "received" ? "Stock received" : movement.type === "discarded" ? "Stock discarded" : "Stock used"} {movement.batchCode ? `· ${movement.batchCode}` : ""}</span>{movement.note && <small className="activity-note">{movement.note}</small>}</span>
+    <span className="activity-meta"><strong className={movement.type === "received" ? "positive-amount" : ""}>{movement.type === "received" ? "+" : "−"}{number(movement.quantity)} {movement.unit}</strong><small suppressHydrationWarning>{activityDateTime(movement.happenedAt)}</small></span>
   </button>)}</div>;
 }
 
