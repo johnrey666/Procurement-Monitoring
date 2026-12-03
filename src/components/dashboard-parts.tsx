@@ -18,7 +18,7 @@ import {
 import type { DashboardData, InventoryAlert, InventoryMovement, InventoryProduct, MonthMovement, ProductStatus } from "@/lib/types";
 
 export const number = (value: number) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value);
-export const money = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+export const money = (value: number) => new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
 export function dateLabel(value: string | null, includeYear = false) {
   if (!value) return "No expiry";
   return new Date(`${value}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", ...(includeYear ? { year: "numeric" } : {}), timeZone: "UTC" });
@@ -158,11 +158,11 @@ export function ActivityRows({ movements, onDetails, limit, emptyMessage = "No a
   if (!visible.length) return <div className="empty-alerts"><Clock3 size={24} /><strong>{emptyMessage}</strong><span>Stock movements will appear here.</span></div>;
   return <div className="activity-list">{visible.map((movement) => <button className="activity-row" key={movement.id} onClick={() => onDetails(movement.productId)}>
     <span className={`activity-icon ${movement.type === "received" ? "activity-in" : movement.type === "discarded" ? "activity-discarded" : "activity-out"}`}>{movement.type === "received" ? <ArrowDownLeft size={15} /> : <ArrowUpRight size={15} />}</span>
-    <span className="activity-copy"><strong>{movement.productName}</strong><span>{movement.type === "received" ? "Stock received" : movement.type === "discarded" ? "Stock discarded" : "Stock used"} {movement.batchCode ? `· ${movement.batchCode}` : ""}</span>{movement.note && <small className="activity-note">{movement.note}</small>}</span>
+    <span className="activity-copy"><strong>{movement.productName}</strong><span>{movement.type === "received" ? "Stock received" : movement.type === "discarded" ? "Stock discarded" : "Stock used"} {movement.batchCode ? `· ${movement.batchCode}` : ""}{movement.supplierName ? ` · ${movement.supplierName}` : ""}</span>{movement.note && <small className="activity-note">{movement.note}</small>}</span>
     <span className="activity-meta"><strong className={movement.type === "received" ? "positive-amount" : ""}>{movement.type === "received" ? "+" : "−"}{number(movement.quantity)} {movement.unit}</strong><small suppressHydrationWarning>{activityDateTime(movement.happenedAt)}</small></span>
   </button>)}</div>;
 }
 
 export function ActivityCard({ movements, onDetails, onViewAll }: { movements: InventoryMovement[]; onDetails: (id: number) => void; onViewAll: () => void }) {
-  return <section className="panel activity-card"><div className="panel-heading"><div><h2>Recent activity</h2><p>The latest from your stockroom</p></div></div><ActivityRows movements={movements} onDetails={onDetails} limit={3} /><button className="panel-bottom-link" onClick={onViewAll}>View all activity <ArrowRight size={14} /></button></section>;
+  return <section className="panel activity-card"><div className="panel-heading"><div><h2>Recent activity</h2><p>The latest from your inventory</p></div></div><ActivityRows movements={movements} onDetails={onDetails} limit={3} /><button className="panel-bottom-link" onClick={onViewAll}>View all activity <ArrowRight size={14} /></button></section>;
 }

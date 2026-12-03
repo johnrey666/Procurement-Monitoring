@@ -2,7 +2,7 @@
 
 import type { Database } from "sql.js";
 import { get, set } from "idb-keyval";
-import type { DashboardData, InventoryAlert, InventoryBatch, InventoryProduct, MonthMovement, ProductStatus } from "./types";
+import type { DashboardData, InventoryAlert, InventoryBatch, InventoryProduct, MonthMovement, ProductStatus, SupplierOffer } from "./types";
 
 const DB_KEY = "stockroom-local-sqlite-v1";
 const DAY = 86_400_000;
@@ -21,8 +21,9 @@ const daysUntil = (date: string) => {
 
 type Row = Record<string, unknown>;
 type ProductRow = { id: number; name: string; sku: string; category: string; unit: string; unit_cost: number; reorder_level: number; image: string | null };
-type BatchRow = { id: number; product_id: number; batch_code: string; initial_quantity: number; quantity: number; received_date: string; expiry_date: string | null };
+type BatchRow = { id: number; product_id: number; batch_code: string; initial_quantity: number; quantity: number; received_date: string; expiry_date: string | null; supplier_id: number | null; supplier_sku: string | null; unit_cost: number | null };
 type MovementRow = { id: number; product_id: number; batch_id: number | null; type: string; quantity: number; note: string | null; happened_at: string };
+type SupplierOfferRow = { id: number; product_id: number; supplier_id: number; supplier_name: string; sku: string; unit_cost: number };
 type SettingRow = { id: number; expiry_alert_days: number };
 
 function compareBatchPriority(a: BatchRow, b: BatchRow) {
@@ -56,6 +57,11 @@ function lastId(db: Database) {
   return Number(result[0]?.values[0]?.[0] ?? 0);
 }
 
+function ensureColumn(db: Database, table: string, column: string, definition: string) {
+  const columns = queryAll<{ name: string }>(db, `PRAGMA table_info(${table})`);
+  if (!columns.some((entry) => entry.name === column)) db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
 function initialize(db: Database) {
   db.run("PRAGMA foreign_keys = ON");
   db.exec(`
@@ -70,6 +76,19 @@ function initialize(db: Database) {
       image TEXT,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS suppliers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS suppliers_name_unique ON suppliers(name COLLATE NOCASE);
+    CREATE TABLE IF NOT EXISTS product_suppliers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE CASCADE,
+      sku TEXT NOT NULL,
+      unit_cost REAL NOT NULL,
+      UNIQUE(product_id, supplier_id)
+    );
     CREATE TABLE IF NOT EXISTS batches (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
@@ -78,6 +97,9 @@ function initialize(db: Database) {
       quantity REAL NOT NULL,
       received_date TEXT NOT NULL,
       expiry_date TEXT,
+      supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL,
+      supplier_sku TEXT,
+      unit_cost REAL,
       created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS movements (
@@ -95,6 +117,9 @@ function initialize(db: Database) {
     );
     INSERT OR IGNORE INTO settings (id, expiry_alert_days) VALUES (1, 30);
   `);
+  ensureColumn(db, "batches", "supplier_id", "INTEGER REFERENCES suppliers(id) ON DELETE SET NULL");
+  ensureColumn(db, "batches", "supplier_sku", "TEXT");
+  ensureColumn(db, "batches", "unit_cost", "REAL");
 }
 
 async function persist(db: Database) {
@@ -115,8 +140,12 @@ export async function openLocalDatabase(): Promise<Database> {
       else if (saved instanceof ArrayBuffer) bytes = new Uint8Array(saved);
       const sql = await initSql({ locateFile: () => "/sql/sql-wasm.wasm" });
       const database = bytes ? new sql.Database(bytes) : new sql.Database();
+      const schemaVersion = queryAll<{ user_version: number }>(database, "PRAGMA user_version")[0]?.user_version ?? 0;
       initialize(database);
-      if (!bytes) await persist(database);
+      if (!bytes || schemaVersion < 1) {
+        database.run("PRAGMA user_version = 1");
+        await persist(database);
+      }
       return database;
     })().catch((error) => {
       dbPromise = null;
@@ -130,6 +159,13 @@ function computeDashboard(db: Database): DashboardData {
   const allProducts = queryAll<ProductRow>(db, "SELECT * FROM products ORDER BY id ASC");
   const allBatches = queryAll<BatchRow>(db, "SELECT * FROM batches ORDER BY received_date ASC, id ASC");
   const allMovements = queryAll<MovementRow>(db, "SELECT * FROM movements ORDER BY happened_at DESC, id DESC");
+  const supplierNameLookup = new Map(queryAll<{ id: number; name: string }>(db, "SELECT id, name FROM suppliers").map((supplier) => [supplier.id, supplier.name]));
+  const supplierOffersByProduct = new Map<number, SupplierOffer[]>();
+  for (const offer of queryAll<SupplierOfferRow>(db, "SELECT ps.id, ps.product_id, ps.supplier_id, s.name AS supplier_name, ps.sku, ps.unit_cost FROM product_suppliers ps JOIN suppliers s ON s.id = ps.supplier_id ORDER BY ps.id")) {
+    const offers = supplierOffersByProduct.get(offer.product_id) ?? [];
+    offers.push({ id: offer.id, supplierId: offer.supplier_id, supplierName: offer.supplier_name, sku: offer.sku, unitCost: offer.unit_cost });
+    supplierOffersByProduct.set(offer.product_id, offers);
+  }
   const settingRows = queryAll<SettingRow>(db, "SELECT * FROM settings WHERE id = 1 LIMIT 1");
   const expiryAlertDays = settingRows[0]?.expiry_alert_days ?? 30;
   const now = Date.now();
@@ -137,8 +173,12 @@ function computeDashboard(db: Database): DashboardData {
   const alerts: InventoryAlert[] = [];
 
   const products: InventoryProduct[] = allProducts.map((product) => {
+    const supplierOffers = supplierOffersByProduct.get(product.id) ?? [];
     const productBatches = allBatches.filter((batch) => batch.product_id === product.id && batch.quantity > 0.000001).sort(compareBatchPriority);
     const quantity = round(productBatches.reduce((sum, batch) => sum + batch.quantity, 0));
+    const stockValue = productBatches.reduce((sum, batch) => sum + batch.quantity * (batch.unit_cost ?? product.unit_cost), 0);
+    const supplierSkus = Array.from(new Set(supplierOffers.map((offer) => offer.sku)));
+    const displaySku = supplierSkus.length > 1 ? "Varies by supplier" : supplierSkus[0] ?? product.sku;
     const averageMonthly = round(
       allMovements
         .filter((movement) => movement.product_id === product.id && movement.type === "used" && new Date(movement.happened_at).getTime() >= since && new Date(movement.happened_at).getTime() <= now)
@@ -173,6 +213,10 @@ function computeDashboard(db: Database): DashboardData {
         expiryDate: batch.expiry_date,
         daysUntilExpiry: days,
         atRisk,
+        supplierId: batch.supplier_id,
+        supplierName: batch.supplier_id === null ? null : supplierNameLookup.get(batch.supplier_id) ?? null,
+        supplierSku: batch.supplier_sku,
+        unitCost: batch.unit_cost,
       };
     });
     const expired = batches.some((batch) => batch.daysUntilExpiry !== null && batch.daysUntilExpiry < 0);
@@ -184,10 +228,10 @@ function computeDashboard(db: Database): DashboardData {
     return {
       id: product.id,
       name: product.name,
-      sku: product.sku,
+      sku: displaySku,
       category: product.category,
       unit: product.unit,
-      unitCost: product.unit_cost,
+      unitCost: quantity > 0 ? stockValue / quantity : supplierOffers[0]?.unitCost ?? product.unit_cost,
       reorderLevel: product.reorder_level,
       image: product.image,
       quantity,
@@ -196,6 +240,7 @@ function computeDashboard(db: Database): DashboardData {
       nextExpiry: nextExpiry?.expiryDate ?? null,
       nextExpiryDays: nextExpiry?.daysUntilExpiry ?? null,
       batches,
+      supplierOffers,
     };
   });
 
@@ -217,9 +262,10 @@ function computeDashboard(db: Database): DashboardData {
   });
 
   const productLookup = new Map(allProducts.map((product) => [product.id, product]));
-  const batchLookup = new Map(allBatches.map((batch) => [batch.id, batch.batch_code]));
+  const batchLookup = new Map(allBatches.map((batch) => [batch.id, batch]));
   const movements = allMovements.map((movement) => {
     const product = productLookup.get(movement.product_id);
+    const batch = movement.batch_id === null ? undefined : batchLookup.get(movement.batch_id);
     return {
       id: movement.id,
       productId: movement.product_id,
@@ -228,9 +274,11 @@ function computeDashboard(db: Database): DashboardData {
       unit: product?.unit ?? "",
       type: movement.type,
       quantity: round(movement.quantity),
-      batchCode: movement.batch_id ? batchLookup.get(movement.batch_id) ?? null : null,
+      batchCode: batch?.batch_code ?? null,
       note: movement.note,
       happenedAt: movement.happened_at,
+      supplierId: batch?.supplier_id ?? null,
+      supplierName: batch?.supplier_id == null ? null : supplierNameLookup.get(batch.supplier_id) ?? null,
     };
   });
 
@@ -298,6 +346,28 @@ function checkDates(receivedDate: string, expiryDate: string | null) {
   if (expiryDate && expiryDate < receivedDate) throw new Error("Expiry date cannot be before the received date.");
 }
 
+function addSupplierOffer(db: Database, productId: number, input: Record<string, unknown>) {
+  const supplierName = text(input.supplierName, "Supplier name", 120);
+  const sku = text(input.supplierSku, "Product SKU", 60).toUpperCase();
+  const unitCost = positive(input.supplierUnitCost, "Supplier unit cost", true);
+  let supplier = queryAll<{ id: number; name: string }>(db, "SELECT id, name FROM suppliers WHERE name = ? COLLATE NOCASE LIMIT 1", [supplierName])[0];
+  if (!supplier) {
+    execute(db, "INSERT INTO suppliers (name) VALUES (?)", [supplierName]);
+    supplier = { id: lastId(db), name: supplierName };
+  }
+  const existing = queryAll<{ id: number }>(db, "SELECT id FROM product_suppliers WHERE product_id = ? AND supplier_id = ? LIMIT 1", [productId, supplier.id])[0];
+  if (existing) {
+    execute(db, "UPDATE product_suppliers SET sku = ?, unit_cost = ? WHERE id = ?", [sku, unitCost, existing.id]);
+    return { id: existing.id, supplierId: supplier.id, supplierName: supplier.name, sku, unitCost };
+  }
+  execute(db, "INSERT INTO product_suppliers (product_id, supplier_id, sku, unit_cost) VALUES (?, ?, ?, ?)", [productId, supplier.id, sku, unitCost]);
+  return { id: lastId(db), supplierId: supplier.id, supplierName: supplier.name, sku, unitCost };
+}
+
+function hasSupplierOfferInput(input: Record<string, unknown>) {
+  return [input.supplierName, input.supplierSku, input.supplierUnitCost].some((value) => value !== null && value !== undefined && String(value).trim() !== "");
+}
+
 function getExpiryDate(input: Record<string, unknown>) {
   if (input.noExpiryDate === "on" || input.noExpiryDate === true) return null;
   return validDate(input.expiryDate, "Expiry date")!;
@@ -316,34 +386,31 @@ export async function performLocalAction(input: Record<string, unknown>): Promis
     const action = input.action;
     if (action === "create-product") {
       const name = text(input.name, "Product name");
-      const sku = text(input.sku, "SKU", 60).toUpperCase();
       const category = text(input.category, "Category", 80);
       const unit = text(input.unit, "Unit", 30);
-      const unitCost = positive(input.unitCost ?? 0, "Unit cost", true);
       const reorderLevel = positive(input.reorderLevel ?? 0, "Reorder level", true);
       const initialQuantity = positive(input.quantity === "" ? 0 : input.quantity ?? 0, "Starting quantity", true);
       const receivedDate = validDate(input.receivedDate || todayString(), "Received date")!;
       const expiryDate = getExpiryDate(input);
       checkDates(receivedDate, expiryDate);
-      if (queryAll(db, "SELECT id FROM products WHERE sku = ? LIMIT 1", [sku]).length) throw new Error("A product with this SKU already exists.");
-      execute(db, "INSERT INTO products (name, sku, category, unit, unit_cost, reorder_level, image, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)", [name, sku, category, unit, unitCost, reorderLevel, nowIso()]);
+      const internalSku = `LOCAL-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`.toUpperCase();
+      execute(db, "INSERT INTO products (name, sku, category, unit, unit_cost, reorder_level, image, created_at) VALUES (?, ?, ?, ?, 0, ?, NULL, ?)", [name, internalSku, category, unit, reorderLevel, nowIso()]);
       const productRef = lastId(db);
+      const supplierOffer = addSupplierOffer(db, productRef, input);
+      execute(db, "UPDATE products SET unit_cost = ? WHERE id = ?", [supplierOffer.unitCost, productRef]);
       if (initialQuantity > 0) {
-        execute(db, "INSERT INTO batches (product_id, batch_code, initial_quantity, quantity, received_date, expiry_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [productRef, batchCode(input.batchCode), initialQuantity, initialQuantity, receivedDate, expiryDate, nowIso()]);
+        execute(db, "INSERT INTO batches (product_id, batch_code, initial_quantity, quantity, received_date, expiry_date, supplier_id, supplier_sku, unit_cost, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [productRef, batchCode(input.batchCode), initialQuantity, initialQuantity, receivedDate, expiryDate, supplierOffer.supplierId, supplierOffer.sku, supplierOffer.unitCost, nowIso()]);
         execute(db, "INSERT INTO movements (product_id, batch_id, type, quantity, note, happened_at) VALUES (?, ?, 'received', ?, ?, ?)", [productRef, lastId(db), initialQuantity, "Opening stock", nowIso()]);
       }
     } else if (action === "update-product") {
       const id = productId(input.productId);
       const name = text(input.name, "Product name");
-      const sku = text(input.sku, "SKU", 60).toUpperCase();
       const category = text(input.category, "Category", 80);
       const unit = text(input.unit, "Unit", 30);
-      const unitCost = positive(input.unitCost ?? 0, "Unit cost", true);
       const reorderLevel = positive(input.reorderLevel ?? 0, "Reorder level", true);
       if (!queryAll(db, "SELECT id FROM products WHERE id = ? LIMIT 1", [id]).length) throw new Error("Product not found.");
-      const matches = queryAll<{ id: number }>(db, "SELECT id FROM products WHERE sku = ? LIMIT 1", [sku]);
-      if (matches.length && matches[0].id !== id) throw new Error("A product with this SKU already exists.");
-      execute(db, "UPDATE products SET name = ?, sku = ?, category = ?, unit = ?, unit_cost = ?, reorder_level = ? WHERE id = ?", [name, sku, category, unit, unitCost, reorderLevel, id]);
+      execute(db, "UPDATE products SET name = ?, category = ?, unit = ?, reorder_level = ? WHERE id = ?", [name, category, unit, reorderLevel, id]);
+      if (hasSupplierOfferInput(input)) addSupplierOffer(db, id, input);
     } else if (action === "delete-product") {
       const id = productId(input.productId);
       execute(db, "DELETE FROM movements WHERE product_id = ?", [id]);
@@ -360,7 +427,10 @@ export async function performLocalAction(input: Record<string, unknown>): Promis
       const expiryDate = getExpiryDate(input);
       checkDates(receivedDate, expiryDate);
       if (!queryAll(db, "SELECT id FROM products WHERE id = ? LIMIT 1", [id]).length) throw new Error("Product not found.");
-      execute(db, "INSERT INTO batches (product_id, batch_code, initial_quantity, quantity, received_date, expiry_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [id, batchCode(input.batchCode), quantity, quantity, receivedDate, expiryDate, nowIso()]);
+      const offerId = productId(input.supplierOfferId);
+      const supplierOffer = queryAll<{ supplier_id: number; sku: string; unit_cost: number }>(db, "SELECT supplier_id, sku, unit_cost FROM product_suppliers WHERE id = ? AND product_id = ? LIMIT 1", [offerId, id])[0];
+      if (!supplierOffer) throw new Error("Please choose a supplier associated with this product.");
+      execute(db, "INSERT INTO batches (product_id, batch_code, initial_quantity, quantity, received_date, expiry_date, supplier_id, supplier_sku, unit_cost, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [id, batchCode(input.batchCode), quantity, quantity, receivedDate, expiryDate, supplierOffer.supplier_id, supplierOffer.sku, supplierOffer.unit_cost, nowIso()]);
       const batchRef = lastId(db);
       const note = typeof input.note === "string" && input.note.trim() ? input.note.trim().slice(0, 300) : "Stock received";
       execute(db, "INSERT INTO movements (product_id, batch_id, type, quantity, note, happened_at) VALUES (?, ?, 'received', ?, ?, ?)", [id, batchRef, quantity, note, nowIso()]);

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Stockroom — local inventory",
+  title: "Procurement Inventory Management",
   description: "Private, local-first inventory with first-expiring, first-out batch tracking and expiry alerts.",
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon.svg", apple: "/icon.svg" },

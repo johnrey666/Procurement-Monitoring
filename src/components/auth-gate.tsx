@@ -45,16 +45,16 @@ export default function AuthGate() {
   }
 
   if (!ready) {
-    return <div className="boot-screen"><span className="boot-mark"><Package size={24} /></span><span>Opening your stockroom…</span></div>;
+    return <div className="boot-screen"><span className="boot-mark"><Package size={24} /></span><span>Opening procurement inventory…</span></div>;
   }
 
   if (!authenticated) {
     return <main className="login-page">
       <section className="login-story">
-        <div className="login-brand"><span className="login-brand-mark"><Package size={21} /></span><strong>stockroom<span>.</span></strong></div>
+        <div className="login-brand"><span className="login-brand-mark"><Package size={21} /></span><strong>procurement<span>.</span></strong></div>
         <div className="login-story-copy">
           <span className="login-kicker"><ShieldCheck size={14} /> PRIVATE ON THIS DEVICE</span>
-          <h1>Your stockroom,<br />right where you left it.</h1>
+          <h1>Your procurement inventory,<br />right where you left it.</h1>
           <p>Simple inventory, expiry-first batch tracking, and alerts — all saved locally on this device.</p>
           <div className="login-features">
             <div><CheckCircle2 size={17} /><span>First in, first out built in</span></div>
@@ -69,7 +69,7 @@ export default function AuthGate() {
         <form className="login-card" onSubmit={handleLogin}>
           <img src="/avatar-placeholder.svg" alt="Jessil Banal placeholder" className="login-avatar" />
           <span className="login-eyebrow">WELCOME BACK</span>
-          <h2>Sign in to Stockroom</h2>
+          <h2>Sign in to Procurement Inventory</h2>
           <p className="login-subtitle">Signed in as <strong>Jessil Banal</strong> on this device.</p>
           <label className="login-field"><span>Username</span><div><UserRound size={17} /><input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" placeholder="admin" required /></div></label>
           <label className="login-field"><span>Password</span><div><LockKeyhole size={17} /><input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" placeholder="••••••" required /><button type="button" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></label>

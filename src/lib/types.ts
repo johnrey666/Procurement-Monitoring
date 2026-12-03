@@ -1,5 +1,13 @@
 export type ProductStatus = "healthy" | "low" | "expiring" | "expired";
 
+export type SupplierOffer = {
+  id: number;
+  supplierId: number;
+  supplierName: string;
+  sku: string;
+  unitCost: number;
+};
+
 export type InventoryBatch = {
   id: number;
   batchCode: string;
@@ -9,6 +17,10 @@ export type InventoryBatch = {
   expiryDate: string | null;
   daysUntilExpiry: number | null;
   atRisk: number;
+  supplierId: number | null;
+  supplierName: string | null;
+  supplierSku: string | null;
+  unitCost: number | null;
 };
 
 export type InventoryProduct = {
@@ -26,6 +38,7 @@ export type InventoryProduct = {
   nextExpiry: string | null;
   nextExpiryDays: number | null;
   batches: InventoryBatch[];
+  supplierOffers: SupplierOffer[];
 };
 
 export type InventoryAlert = {
@@ -54,6 +67,8 @@ export type InventoryMovement = {
   batchCode: string | null;
   note: string | null;
   happenedAt: string;
+  supplierId: number | null;
+  supplierName: string | null;
 };
 
 export type MonthMovement = { label: string; received: number; used: number };

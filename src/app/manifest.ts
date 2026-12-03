@@ -2,8 +2,8 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Stockroom Inventory",
-    short_name: "Stockroom",
+    name: "Procurement Inventory Management",
+    short_name: "Procurement",
     description: "A calmer way to manage inventory and expiry dates.",
     start_url: "/",
     display: "standalone",
