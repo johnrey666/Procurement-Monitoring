@@ -2,6 +2,8 @@
 
 import type { Database } from "sql.js";
 import { get, set } from "idb-keyval";
+import { forecastBatchRisk } from "./expiry-forecast";
+import { calculateAverageMonthlyUsage } from "./usage-average";
 import type { DashboardData, InventoryAlert, InventoryBatch, InventoryProduct, MonthMovement, ProductStatus, SupplierOffer } from "./types";
 
 const DB_KEY = "stockroom-local-sqlite-v1";
@@ -169,7 +171,6 @@ function computeDashboard(db: Database): DashboardData {
   const settingRows = queryAll<SettingRow>(db, "SELECT * FROM settings WHERE id = 1 LIMIT 1");
   const expiryAlertDays = settingRows[0]?.expiry_alert_days ?? 30;
   const now = Date.now();
-  const since = now - 90 * DAY;
   const alerts: InventoryAlert[] = [];
 
   const products: InventoryProduct[] = allProducts.map((product) => {
@@ -179,20 +180,23 @@ function computeDashboard(db: Database): DashboardData {
     const stockValue = productBatches.reduce((sum, batch) => sum + batch.quantity * (batch.unit_cost ?? product.unit_cost), 0);
     const supplierSkus = Array.from(new Set(supplierOffers.map((offer) => offer.sku)));
     const displaySku = supplierSkus.length > 1 ? "Varies by supplier" : supplierSkus[0] ?? product.sku;
-    const averageMonthly = round(
-      allMovements
-        .filter((movement) => movement.product_id === product.id && movement.type === "used" && new Date(movement.happened_at).getTime() >= since && new Date(movement.happened_at).getTime() <= now)
-        .reduce((sum, movement) => sum + movement.quantity, 0) / 3,
+    const averageMonthly = round(calculateAverageMonthlyUsage(allMovements, product.id, now));
+    const riskByBatch = forecastBatchRisk(
+      productBatches.map((batch) => ({
+        id: batch.id,
+        quantity: batch.quantity,
+        daysUntilExpiry: batch.expiry_date ? daysUntil(batch.expiry_date) : null,
+      })),
+      averageMonthly,
     );
-    let cumulativeStock = 0;
     const batches: InventoryBatch[] = productBatches.map((batch) => {
-      cumulativeStock += batch.quantity;
       const days = batch.expiry_date ? daysUntil(batch.expiry_date) : null;
-      const atRisk = days === null ? 0 : round(Math.min(batch.quantity, Math.max(0, cumulativeStock - (averageMonthly / 30) * Math.max(0, days))));
-      if (days !== null && days <= expiryAlertDays) {
+      const atRisk = round(riskByBatch.get(batch.id) ?? 0);
+      const withinAlertWindow = days !== null && days <= expiryAlertDays;
+      if (days !== null && (withinAlertWindow || atRisk > 0)) {
         alerts.push({
           id: `expiry-${batch.id}`,
-          type: days < 0 ? "expired" : "expiring",
+          type: days < 0 ? "expired" : withinAlertWindow ? "expiring" : "forecast",
           productId: product.id,
           productName: product.name,
           image: product.image,
@@ -221,10 +225,11 @@ function computeDashboard(db: Database): DashboardData {
     });
     const expired = batches.some((batch) => batch.daysUntilExpiry !== null && batch.daysUntilExpiry < 0);
     const expiring = batches.some((batch) => batch.daysUntilExpiry !== null && batch.daysUntilExpiry <= expiryAlertDays);
+    const forecastRisk = batches.some((batch) => batch.daysUntilExpiry !== null && batch.daysUntilExpiry > expiryAlertDays && batch.atRisk > 0);
     const low = quantity <= product.reorder_level;
     if (low) alerts.push({ id: `low-${product.id}`, type: "low", productId: product.id, productName: product.name, image: product.image, unit: product.unit, quantity, reorderLevel: product.reorder_level });
     const nextExpiry = batches.filter((batch) => batch.expiryDate).sort((a, b) => a.expiryDate!.localeCompare(b.expiryDate!))[0];
-    const status: ProductStatus = expired ? "expired" : expiring ? "expiring" : low ? "low" : "healthy";
+    const status: ProductStatus = expired ? "expired" : expiring ? "expiring" : forecastRisk ? "attention" : low ? "low" : "healthy";
     return {
       id: product.id,
       name: product.name,
@@ -244,7 +249,7 @@ function computeDashboard(db: Database): DashboardData {
     };
   });
 
-  const rank = { expired: 0, expiring: 1, low: 2 };
+  const rank: Record<InventoryAlert["type"], number> = { expired: 0, expiring: 1, forecast: 2, low: 3 };
   alerts.sort((a, b) => rank[a.type] - rank[b.type] || (a.daysUntilExpiry ?? 0) - (b.daysUntilExpiry ?? 0));
 
   const monthly: MonthMovement[] = Array.from({ length: 6 }, (_, index) => {
@@ -292,7 +297,9 @@ function computeDashboard(db: Database): DashboardData {
       totalProducts: products.length,
       totalValue: round(products.reduce((sum, product) => sum + product.quantity * product.unitCost, 0)),
       lowStockCount: products.filter((product) => product.quantity <= product.reorderLevel).length,
-      expiringBatchCount: alerts.filter((alert) => alert.type !== "low").length,
+      expiringBatchCount: alerts.filter((alert) => alert.type === "expired" || alert.type === "expiring").length,
+      attentionProductCount: new Set(alerts.map((alert) => alert.productId)).size,
+      forecastRiskProductCount: products.filter((product) => product.status === "attention").length,
       categoryCount: new Set(products.map((product) => product.category)).size,
       healthyCount: products.filter((product) => product.status === "healthy").length,
       lowOnlyCount: products.filter((product) => product.status === "low").length,

@@ -1,38 +1,70 @@
 {
   "name": "nextjs-postgresql-template",
+  "version": "1.0.0",
   "private": true,
+  "description": "Local-first procurement inventory management desktop app.",
+  "author": "Procurement Monitoring",
+  "main": "electron/main.cjs",
   "scripts": {
     "predev": "node scripts/copy-sql-wasm.mjs",
     "dev": "next dev",
     "prebuild": "node scripts/copy-sql-wasm.mjs",
     "build": "next build",
-    "prestart": "node scripts/copy-sql-wasm.mjs",
-    "start": "next start",
+    "start": "npm run desktop:dev",
+    "desktop:install-binary": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-electron-binary.ps1",
+    "desktop:dev": "npm run build && npm run desktop:install-binary && electron .",
+    "desktop:pack": "npm run build && npm run desktop:install-binary && electron-builder --dir",
+    "desktop:dist": "npm run build && npm run desktop:install-binary && electron-builder --win zip",
+    "desktop:installer": "npm run build && npm run desktop:install-binary && electron-builder --win nsis",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
   },
-  "dependencies": {
-    "@types/sql.js": "^1.16.1",
-    "dotenv": "17.3.1",
-    "drizzle-orm": "0.45.2",
-    "idb-keyval": "^6.3.0",
-    "lucide-react": "^1.81.0",
-    "next": "16.4.2",
-    "pg": "8.20.0",
-    "react": "19.2.6",
-    "react-dom": "19.2.6",
-    "sql.js": "^1.17.0"
+  "build": {
+    "appId": "com.procurementmonitoring.desktop",
+    "productName": "Procurement Monitoring",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "out",
+        "to": "out"
+      }
+    ],
+    "win": {
+      "target": "zip"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
   },
   "devDependencies": {
+    "@types/sql.js": "^1.16.1",
     "@tailwindcss/postcss": "4.1.17",
     "@types/node": "22.19.15",
     "@types/pg": "8.18.0",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
+    "dotenv": "17.3.1",
+    "drizzle-orm": "0.45.2",
     "drizzle-kit": "0.31.10",
+    "electron": "45.6.0",
+    "electron-builder": "26.18.0",
     "eslint": "9.39.4",
-    "eslint-config-next": "16.4.2",
+    "eslint-config-next": "16.5.0",
+    "idb-keyval": "^6.3.0",
+    "lucide-react": "^1.81.0",
+    "next": "16.5.0",
     "postcss": "8.5.23",
+    "pg": "8.20.0",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "sql.js": "^1.17.0",
     "tailwindcss": "4.1.17",
     "typescript": "5.9.3"
   }
