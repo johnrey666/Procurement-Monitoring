@@ -45,8 +45,9 @@ export function ProductImage({ product, size = "normal" }: { product: { image: s
 }
 
 export function StatusPill({ status }: { status: ProductStatus }) {
-  const label = { healthy: "In stock", low: "Low stock", expiring: "Expiring soon", expired: "Expired" }[status];
-  return <span className={`status-pill status-${status}`}><span className="status-dot" />{label}</span>;
+  const label = { healthy: "In stock", low: "Low stock", expiring: "Expiring soon", expired: "Expired", attention: "Needs attention" }[status];
+  const styleStatus = status === "attention" ? "expiring" : status;
+  return <span className={`status-pill status-${styleStatus}`}><span className="status-dot" />{label}</span>;
 }
 
 export function MetricCard({ title, value, detail, icon: Icon, tone, onClick }: { title: string; value: string | number; detail: string; icon: LucideIcon; tone: string; onClick?: () => void }) {
@@ -95,18 +96,20 @@ export function StockHealth({ stats, onAlerts }: { stats: DashboardData["stats"]
   const total = stats.totalProducts;
   const healthy = total ? (stats.healthyCount / total) * 100 : 0;
   const lowEnd = total ? healthy + (stats.lowOnlyCount / total) * 100 : 0;
-  const background = total ? `conic-gradient(#4c9675 0% ${healthy}%, #e8b660 ${healthy}% ${lowEnd}%, #e5896b ${lowEnd}% 100%)` : "#edf1ed";
+  const expiringEnd = total ? lowEnd + (stats.expiringProductCount / total) * 100 : 0;
+  const background = total ? `conic-gradient(#4c9675 0% ${healthy}%, #e8b660 ${healthy}% ${lowEnd}%, #e5896b ${lowEnd}% ${expiringEnd}%, #d48f76 ${expiringEnd}% 100%)` : "#edf1ed";
   return <section className="panel health-card">
-    <div className="panel-heading"><div><h2>Stock health</h2><p>A little pulse check on your inventory</p></div><span className="info-icon" title="Each product is counted once, with expiry taking priority over low stock"><Info size={15} /></span></div>
+    <div className="panel-heading"><div><h2>Stock health</h2><p>A little pulse check on your inventory</p></div><span className="info-icon" title="Each product is counted once: expiry, forecasted waste, low stock, then healthy"><Info size={15} /></span></div>
     <div className="health-content">
       <div className="donut" style={{ background }}><div className="donut-hole"><strong>{total}</strong><span>products</span></div></div>
       <div className="health-legend">
         <div><span><i className="legend-dot health-good" />Healthy</span><strong>{stats.healthyCount}</strong></div>
         <div><span><i className="legend-dot health-low" />Low stock</span><strong>{stats.lowOnlyCount}</strong></div>
         <div><span><i className="legend-dot health-expiring" />Expiring</span><strong>{stats.expiringProductCount}</strong></div>
+        <div><span><i className="legend-dot health-attention" />Needs attention</span><strong>{stats.forecastRiskProductCount}</strong></div>
       </div>
     </div>
-    <button className="health-footer" onClick={onAlerts}><span><span className="health-footer-icon"><AlertCircle size={14} /></span>{stats.lowOnlyCount + stats.expiringProductCount === 0 ? "Everything is looking good" : `${stats.lowOnlyCount + stats.expiringProductCount} products need attention`}</span><ArrowRight size={15} /></button>
+    <button className="health-footer" onClick={onAlerts}><span><span className="health-footer-icon"><AlertCircle size={14} /></span>{stats.attentionProductCount === 0 ? "Everything is looking good" : `${stats.attentionProductCount} products need attention`}</span><ArrowRight size={15} /></button>
   </section>;
 }
 
@@ -117,7 +120,7 @@ export function InventoryTable({ products, totalCount, compact, onViewAll, onDet
       {compact && <button className="small-outline-button" onClick={onViewAll}>View all <ArrowRight size={14} /></button>}
     </div>
     <div className="table-scroll-hint">Swipe to see more <ArrowRight size={12} /></div><div className="table-scroll"><table className="inventory-table">
-      <thead><tr><th>PRODUCT</th><th>IN STOCK</th><th>AVG. MONTHLY <span title="Total usage over the last 90 days divided by 3"><Info size={12} /></span></th><th>NEXT EXPIRY</th><th>STATUS</th><th aria-label="Actions" /></tr></thead>
+      <thead><tr><th>PRODUCT</th><th>IN STOCK</th><th>AVG. MONTHLY <span title="Usage in the last 12 calendar months divided by the number of months with recorded usage"><Info size={12} /></span></th><th>NEXT EXPIRY</th><th>STATUS</th><th aria-label="Actions" /></tr></thead>
       <tbody>{products.map((product) => {
         const progress = Math.min(100, Math.max(4, (product.quantity / Math.max(product.reorderLevel * 2, product.quantity, 1)) * 100));
         return <tr key={product.id}>
@@ -143,8 +146,8 @@ export function AlertRows({ alerts, onDetails, limit }: { alerts: InventoryAlert
   const visible = limit ? alerts.slice(0, limit) : alerts;
   if (!visible.length) return <div className="empty-alerts"><PackageCheck size={24} /><strong>All caught up!</strong><span>No stock alerts right now.</span></div>;
   return <div className="alert-list">{visible.map((alert) => <button className="alert-row" key={alert.id} onClick={() => onDetails(alert.productId)}>
-    <span className={`alert-icon ${alert.type === "low" ? "alert-icon--low" : ""}`}>{alert.type === "low" ? <TriangleAlert size={16} /> : <CalendarClock size={16} />}</span>
-    <span className="alert-copy"><strong>{alert.productName}</strong><span>{alertDescription(alert)}</span><small className={alert.type === "low" ? "low-alert-text" : ""}>{alert.type === "low" ? "Low stock" : alert.type === "expired" ? "Expired · discard before use" : `${expiryLabel(alert.daysUntilExpiry ?? null)}${(alert.atRisk ?? 0) > 0 ? ` · ~${number(alert.atRisk!)} ${alert.unit} at risk` : " · likely to be used in time"}`}</small></span>
+    <span className={`alert-icon ${alert.type === "low" ? "alert-icon--low" : alert.type === "forecast" ? "alert-icon--forecast" : ""}`}>{alert.type === "low" || alert.type === "forecast" ? <TriangleAlert size={16} /> : <CalendarClock size={16} />}</span>
+    <span className="alert-copy"><strong>{alert.productName}</strong><span>{alertDescription(alert)}</span><small className={alert.type === "low" || alert.type === "forecast" ? "low-alert-text" : ""}>{alert.type === "low" ? "Low stock" : alert.type === "expired" ? "Expired · discard before use" : alert.type === "forecast" ? `~${number(alert.atRisk ?? 0)} ${alert.unit} may expire unused · ${expiryLabel(alert.daysUntilExpiry ?? null)}` : `${expiryLabel(alert.daysUntilExpiry ?? null)}${(alert.atRisk ?? 0) > 0 ? ` · ~${number(alert.atRisk!)} ${alert.unit} at risk` : " · likely to be used in time"}`}</small></span>
     <ChevronRight size={15} className="alert-chevron" />
   </button>)}</div>;
 }

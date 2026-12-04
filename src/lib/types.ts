@@ -1,4 +1,4 @@
-export type ProductStatus = "healthy" | "low" | "expiring" | "expired";
+export type ProductStatus = "healthy" | "low" | "expiring" | "expired" | "attention";
 
 export type SupplierOffer = {
   id: number;
@@ -43,7 +43,7 @@ export type InventoryProduct = {
 
 export type InventoryAlert = {
   id: string;
-  type: "low" | "expiring" | "expired";
+  type: "low" | "expiring" | "expired" | "forecast";
   productId: number;
   productName: string;
   image: string | null;
@@ -84,6 +84,8 @@ export type DashboardData = {
     totalValue: number;
     lowStockCount: number;
     expiringBatchCount: number;
+    attentionProductCount: number;
+    forecastRiskProductCount: number;
     categoryCount: number;
     healthyCount: number;
     lowOnlyCount: number;

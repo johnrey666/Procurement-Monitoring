@@ -24,6 +24,8 @@ export function emptyDashboard(): DashboardData {
       totalValue: 0,
       lowStockCount: 0,
       expiringBatchCount: 0,
+      attentionProductCount: 0,
+      forecastRiskProductCount: 0,
       categoryCount: 0,
       healthyCount: 0,
       lowOnlyCount: 0,
