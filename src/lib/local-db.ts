@@ -193,7 +193,7 @@ function computeDashboard(db: Database): DashboardData {
       const days = batch.expiry_date ? daysUntil(batch.expiry_date) : null;
       const atRisk = round(riskByBatch.get(batch.id) ?? 0);
       const withinAlertWindow = days !== null && days <= expiryAlertDays;
-      if (days !== null && (withinAlertWindow || atRisk > 0)) {
+      if (days !== null && (withinAlertWindow || (averageMonthly > 0 && atRisk > 0))) {
         alerts.push({
           id: `expiry-${batch.id}`,
           type: days < 0 ? "expired" : withinAlertWindow ? "expiring" : "forecast",
@@ -225,7 +225,7 @@ function computeDashboard(db: Database): DashboardData {
     });
     const expired = batches.some((batch) => batch.daysUntilExpiry !== null && batch.daysUntilExpiry < 0);
     const expiring = batches.some((batch) => batch.daysUntilExpiry !== null && batch.daysUntilExpiry <= expiryAlertDays);
-    const forecastRisk = batches.some((batch) => batch.daysUntilExpiry !== null && batch.daysUntilExpiry > expiryAlertDays && batch.atRisk > 0);
+    const forecastRisk = averageMonthly > 0 && batches.some((batch) => batch.daysUntilExpiry !== null && batch.daysUntilExpiry > expiryAlertDays && batch.atRisk > 0);
     const low = quantity <= product.reorder_level;
     if (low) alerts.push({ id: `low-${product.id}`, type: "low", productId: product.id, productName: product.name, image: product.image, unit: product.unit, quantity, reorderLevel: product.reorder_level });
     const nextExpiry = batches.filter((batch) => batch.expiryDate).sort((a, b) => a.expiryDate!.localeCompare(b.expiryDate!))[0];
