@@ -444,6 +444,10 @@ export async function performLocalAction(input: Record<string, unknown>): Promis
     } else if (action === "use") {
       const id = productId(input.productId);
       const quantity = positive(input.quantity, "Quantity");
+      const discarded = input.discard === "on" || input.discard === true;
+      const note = discarded
+        ? text(input.note, "Note", 300)
+        : typeof input.note === "string" && input.note.trim() ? input.note.trim().slice(0, 300) : "Stock used";
       const product = queryAll<{ unit: string }>(db, "SELECT unit FROM products WHERE id = ? LIMIT 1", [id])[0];
       if (!product) throw new Error("Product not found.");
       const available = queryAll<BatchRow>(db, "SELECT * FROM batches WHERE product_id = ? AND quantity > 0", [id]).sort(compareBatchPriority);
@@ -452,11 +456,10 @@ export async function performLocalAction(input: Record<string, unknown>): Promis
       let remaining = quantity;
       for (const batch of available) {
         if (remaining <= 0.000001) break;
-        if (batch.expiry_date && batch.expiry_date < todayString()) throw new Error(`Batch ${batch.batch_code} has expired. Discard it from the batch details before recording usage.`);
+        if (!discarded && batch.expiry_date && batch.expiry_date < todayString()) throw new Error(`Batch ${batch.batch_code} has expired. Discard it from the batch details before recording usage.`);
         const used = round(Math.min(batch.quantity, remaining));
         execute(db, "UPDATE batches SET quantity = ? WHERE id = ?", [round(batch.quantity - used), batch.id]);
-        const note = typeof input.note === "string" && input.note.trim() ? input.note.trim().slice(0, 300) : "Stock used";
-        execute(db, "INSERT INTO movements (product_id, batch_id, type, quantity, note, happened_at) VALUES (?, ?, 'used', ?, ?, ?)", [id, batch.id, used, note, nowIso()]);
+        execute(db, "INSERT INTO movements (product_id, batch_id, type, quantity, note, happened_at) VALUES (?, ?, ?, ?, ?, ?)", [id, batch.id, discarded ? "discarded" : "used", used, note, nowIso()]);
         remaining = round(remaining - used);
       }
     } else if (action === "discard") {
