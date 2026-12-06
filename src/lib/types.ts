@@ -5,7 +5,7 @@ export type SupplierOffer = {
   supplierId: number;
   supplierName: string;
   sku: string;
-  unitCost: number;
+  unitCost: number; 
 };
 
 export type InventoryBatch = {

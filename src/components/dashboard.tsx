@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import {
   AlertCircle, ArrowDownLeft, ArrowDownUp, ArrowRight, ArrowUpRight, Bell, Boxes,
   CalendarClock, Check, CheckCircle2, ChevronDown, ChevronRight,
@@ -66,6 +66,99 @@ function ExpiryDateField() {
   </div>;
 }
 
+function SearchableProductSelect({ products, selectedId, inputId, onSelect }: {
+  products: InventoryProduct[];
+  selectedId: number | null;
+  inputId: string;
+  onSelect: (id: number | null) => void;
+}) {
+  const selectedProduct = products.find((product) => product.id === selectedId);
+  const selectedLabel = selectedProduct ? `${selectedProduct.name} (${selectedProduct.sku})` : "";
+  const [query, setQuery] = useState(selectedLabel);
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const filteredProducts = products.filter((product) =>
+    `${product.name} ${product.sku}`.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const activeProduct = filteredProducts[activeIndex];
+
+  function chooseProduct(product: InventoryProduct) {
+    onSelect(product.id);
+    setQuery(`${product.name} (${product.sku})`);
+    setOpen(false);
+  }
+
+  function handleKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setOpen(true);
+      setActiveIndex((index) => Math.min(index + 1, filteredProducts.length - 1));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setOpen(true);
+      setActiveIndex((index) => Math.max(index - 1, 0));
+    } else if (event.key === "Enter" && open && activeProduct) {
+      event.preventDefault();
+      chooseProduct(activeProduct);
+    } else if (event.key === "Escape" && open) {
+      event.preventDefault();
+      setOpen(false);
+      setQuery(selectedLabel);
+    }
+  }
+
+  return <>
+    <div className="field field--full">
+      <label className="searchable-product-label" htmlFor={inputId}>Product <em>*</em></label>
+      <div className="product-search-control">
+        <input
+          id={inputId}
+          type="text"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={open}
+          aria-controls={`${inputId}-options`}
+          aria-activedescendant={open && activeProduct ? `${inputId}-option-${activeProduct.id}` : undefined}
+          autoComplete="off"
+          placeholder="Search products by name or SKU"
+          value={query}
+          onFocus={() => { setOpen(true); setQuery(""); setActiveIndex(0); }}
+          onChange={(event) => {
+            const value = event.target.value;
+            setQuery(value);
+            setOpen(true);
+            setActiveIndex(0);
+            const exactProduct = products.find((product) => `${product.name} (${product.sku})` === value);
+            onSelect(exactProduct?.id ?? null);
+          }}
+          onBlur={() => {
+            setOpen(false);
+            setQuery(selectedLabel);
+          }}
+          onKeyDown={handleKeyDown}
+        />
+        {open && <div id={`${inputId}-options`} className="product-search-dropdown" role="listbox">
+          {filteredProducts.length ? filteredProducts.map((product, index) => (
+            <button
+              id={`${inputId}-option-${product.id}`}
+              key={product.id}
+              type="button"
+              role="option"
+              aria-selected={product.id === selectedId}
+              className={index === activeIndex ? "is-active" : ""}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => chooseProduct(product)}
+            >
+              <span>{product.name}</span><small>{product.sku}</small>
+            </button>
+          )) : <div className="product-search-empty" role="status">No matching products.</div>}
+        </div>}
+      </div>
+    </div>
+    <input type="hidden" name="productId" value={selectedId ?? ""} />
+  </>;
+}
+
 export default function Dashboard({ initialData, onLogout }: { initialData: DashboardData; onLogout: () => void }) {
   const [data, setData] = useState(initialData);
   const [loading, setLoading] = useState(true);
@@ -74,6 +167,7 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
   const [modal, setModal] = useState<Modal>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [formProductId, setFormProductId] = useState<number | null>(initialData.products[0]?.id ?? null);
+  const [discardUsage, setDiscardUsage] = useState(false);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
@@ -111,6 +205,7 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
   function navigate(next: View) { setView(next); setSidebarOpen(false); window.scrollTo({ top: 0, behavior: "smooth" }); }
   function openModal(next: Modal, id?: number) {
     setFormError("");
+    if (next === "use") setDiscardUsage(false);
     if (id !== undefined) setSelectedId(id);
     setFormProductId(id ?? data.products[0]?.id ?? null);
     setModal(next);
@@ -257,14 +352,60 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
     {(modal === "receive" || modal === "create") && <ModalShell close={() => setModal(null)} wide={modal === "create"}>
       <ModalHeading icon={<PackagePlus size={20} />} title="Add to your inventory" description="Keep your inventory accurate and up to date." />
       <div className="modal-tabs"><button className={modal === "receive" ? "active" : ""} onClick={() => { setModal("receive"); setFormError(""); }}>Receive stock</button><button className={modal === "create" ? "active" : ""} onClick={() => { setModal("create"); setFormError(""); }}>New product</button></div>
-      {modal === "receive" ? <form key="receive" onSubmit={(event) => submitForm(event, "receive", "Stock received and batch added.")}><ModalError message={formError} />{data.products.length ? <><div className="form-grid"><label className="field field--full"><span>Product <em>*</em></span><select name="productId" value={formProductId ?? ""} onChange={(event) => setFormProductId(Number(event.target.value))} required>{data.products.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.sku})</option>)}</select></label><label className="field field--full"><span>Supplier <em>*</em></span><select name="supplierOfferId" key={formProduct?.id} defaultValue={String(formProduct?.supplierOffers[0]?.id ?? "")} required disabled={!formProduct?.supplierOffers.length}><option value="">Select supplier</option>{formProduct?.supplierOffers.map((offer) => <option key={offer.id} value={offer.id}>{offer.supplierName} · SKU {offer.sku} · {money(offer.unitCost)} / unit</option>)}</select></label>{formProduct && formProduct.supplierOffers.length === 0 && <div className="supplier-empty-callout field--full"><span>No suppliers have been added to this product yet.</span><button type="button" className="text-link" onClick={() => openModal("edit", formProduct.id)}>Add a supplier</button></div>}<label className="field"><span>Quantity received <em>*</em></span><div className="input-with-suffix"><input name="quantity" type="number" min="0.01" step="0.01" required placeholder="0" /><span>{formProduct?.unit}</span></div></label><label className="field"><span>Batch number <small>optional</small></span><input name="batchCode" maxLength={80} placeholder="Auto-generated if blank" /></label><label className="field"><span>Date received <em>*</em></span><input name="receivedDate" type="date" max={today()} defaultValue={today()} required /></label><ExpiryDateField /><label className="field field--full"><span>Note <small>optional</small></span><input name="note" maxLength={300} placeholder="e.g. Weekly supplier delivery" /></label></div><div className="fifo-notice"><ShieldCheck size={17} /><span><strong>Expiry-first by default.</strong> Stock with the nearest expiry will be used first.</span></div></> : <div className="modal-empty"><Package size={24} /><strong>Let&apos;s add a product first</strong><p>Create a product before receiving stock.</p><button type="button" onClick={() => setModal("create")}>Create a product <ArrowRight size={14} /></button></div>}
-        <div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="button button-primary" disabled={busy || !data.products.length || !formProduct?.supplierOffers.length}>{busy ? "Saving..." : "Receive stock"}</button></div></form> : <form key="create" onSubmit={(event) => submitForm(event, "create-product", "Product added to your inventory.")}><ModalError message={formError} /><ProductFields /><SupplierOfferFields required /><div className="form-section-title">Opening stock <span>optional</span></div><div className="form-grid"><label className="field"><span>Starting quantity</span><input name="quantity" type="number" min="0" step="0.01" defaultValue="0" /></label><label className="field"><span>Batch number <small>optional</small></span><input name="batchCode" maxLength={80} placeholder="Auto-generated if blank" /></label><label className="field"><span>Date received</span><input name="receivedDate" type="date" max={today()} defaultValue={today()} /></label><ExpiryDateField /></div><div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Saving..." : "Add product"}</button></div></form>}
+      {modal === "receive" ? (
+        <form key="receive" onSubmit={(event) => submitForm(event, "receive", "Stock received and batch added.")}>
+          <ModalError message={formError} />
+          {data.products.length ? <>
+            <div className="form-grid">
+              <SearchableProductSelect products={data.products} selectedId={formProductId} inputId="receive-product-select" onSelect={setFormProductId} />
+              <label className="field field--full"><span>Supplier <em>*</em></span><select name="supplierOfferId" key={formProduct?.id} defaultValue={String(formProduct?.supplierOffers[0]?.id ?? "")} required disabled={!formProduct?.supplierOffers.length}><option value="">Select supplier</option>{formProduct?.supplierOffers.map((offer) => <option key={offer.id} value={offer.id}>{offer.supplierName} · SKU {offer.sku} · {money(offer.unitCost)} / unit</option>)}</select></label>
+              {formProduct && formProduct.supplierOffers.length === 0 && <div className="supplier-empty-callout field--full"><span>No suppliers have been added to this product yet.</span><button type="button" className="text-link" onClick={() => openModal("edit", formProduct.id)}>Add a supplier</button></div>}
+              <label className="field"><span>Quantity received <em>*</em></span><div className="input-with-suffix"><input name="quantity" type="number" min="0.01" step="0.01" required placeholder="0" /><span>{formProduct?.unit}</span></div></label>
+              <label className="field"><span>Batch number <small>optional</small></span><input name="batchCode" maxLength={80} placeholder="Auto-generated if blank" /></label>
+              <label className="field"><span>Date received <em>*</em></span><input name="receivedDate" type="date" max={today()} defaultValue={today()} required /></label>
+              <ExpiryDateField />
+              <label className="field field--full"><span>Note <small>optional</small></span><input name="note" maxLength={300} placeholder="e.g. Weekly supplier delivery" /></label>
+            </div>
+            <div className="fifo-notice"><ShieldCheck size={17} /><span><strong>Expiry-first by default.</strong> Stock with the nearest expiry will be used first.</span></div>
+          </> : <div className="modal-empty"><Package size={24} /><strong>Let&apos;s add a product first</strong><p>Create a product before receiving stock.</p><button type="button" onClick={() => setModal("create")}>Create a product <ArrowRight size={14} /></button></div>}
+          <div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="button button-primary" disabled={busy || !data.products.length || !formProductId || !formProduct?.supplierOffers.length}>{busy ? "Saving..." : "Receive stock"}</button></div>
+        </form>
+      ) : (
+        <form key="create" onSubmit={(event) => submitForm(event, "create-product", "Product added to your inventory.")}>
+          <ModalError message={formError} />
+          <ProductFields />
+          <SupplierOfferFields required />
+          <div className="form-section-title">Opening stock <span>optional</span></div>
+          <div className="form-grid">
+            <label className="field"><span>Starting quantity</span><input name="quantity" type="number" min="0" step="0.01" defaultValue="0" /></label>
+            <label className="field"><span>Batch number <small>optional</small></span><input name="batchCode" maxLength={80} placeholder="Auto-generated if blank" /></label>
+            <label className="field"><span>Date received</span><input name="receivedDate" type="date" max={today()} defaultValue={today()} /></label>
+            <ExpiryDateField />
+          </div>
+          <div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Saving..." : "Add product"}</button></div>
+        </form>
+      )}
     </ModalShell>}
-    {modal === "use" && <ModalShell close={() => setModal(null)}><ModalHeading icon={<ArrowUpRight size={21} />} title="Log stock usage" description="Record what you've used and we'll handle the rest." /><form onSubmit={(event) => submitForm(event, "use", "Usage recorded using expiry-first stock rotation.")}><ModalError message={formError} />{data.products.length ? <><div className="form-grid"><label className="field field--full"><span>Product <em>*</em></span><select name="productId" value={formProductId ?? ""} onChange={(event) => setFormProductId(Number(event.target.value))} required>{data.products.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.sku})</option>)}</select></label><label className="field field--full"><span>Quantity used <em>*</em></span><div className="input-with-suffix"><input name="quantity" type="number" min="0.01" step="0.01" required placeholder="Enter quantity used" /><span>{formProduct?.unit}</span></div><small>{number(formProduct?.quantity ?? 0)} {formProduct?.unit} currently in stock</small></label><label className="field field--full"><span>Note <small>optional</small></span><input name="note" maxLength={300} placeholder="e.g. Used for today's service" /></label></div><div className="fifo-preview"><div><span className="fifo-preview-icon"><ShieldCheck size={18} /></span><span><strong>First expiring, first out</strong><small>We&apos;ll use the batch with the nearest expiry first.</small></span></div>{formProduct?.batches[0] ? <p>NEXT UP <b>{formProduct.batches[0].batchCode}</b> <span>·</span> {number(formProduct.batches[0].quantity)} {formProduct.unit} <span>·</span> received {dateLabel(formProduct.batches[0].receivedDate)}{formProduct.batches[0].expiryDate ? ` · expires ${dateLabel(formProduct.batches[0].expiryDate)}` : ""}</p> : <p>No stock available for this product yet.</p>}</div></> : <div className="modal-empty"><Package size={24} /><strong>No products yet</strong><p>Add a product and receive some stock first.</p><button type="button" onClick={() => setModal("create")}>Create a product <ArrowRight size={14} /></button></div>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="button button-primary" disabled={busy || !data.products.length}>{busy ? "Saving..." : "Record usage"}</button></div></form></ModalShell>}
+    {modal === "use" && <ModalShell close={() => setModal(null)}>
+      <ModalHeading icon={<ArrowUpRight size={21} />} title="Log stock usage" description="Record usage or discard stock and we'll handle the rest." />
+      <form onSubmit={(event) => submitForm(event, "use", discardUsage ? "Stock discarded and recorded in activity." : "Usage recorded using expiry-first stock rotation.")}>
+        <ModalError message={formError} />
+        {data.products.length ? <>
+          <div className="form-grid">
+            <SearchableProductSelect products={data.products} selectedId={formProductId} inputId="usage-product-select" onSelect={setFormProductId} />
+            <label className="field field--full"><span>{discardUsage ? "Quantity to discard" : "Quantity used"} <em>*</em></span><div className="input-with-suffix"><input name="quantity" type="number" min="0.01" step="0.01" required placeholder={discardUsage ? "Enter quantity to discard" : "Enter quantity used"} /><span>{formProduct?.unit}</span></div><small>{number(formProduct?.quantity ?? 0)} {formProduct?.unit} currently in stock</small></label>
+            <label className="expiry-toggle field--full"><input name="discard" type="checkbox" checked={discardUsage} onChange={(event) => setDiscardUsage(event.target.checked)} /><span>Discard</span></label>
+            <label className="field field--full"><span>Note {discardUsage ? <em>*</em> : <small>optional</small>}</span><input name="note" maxLength={300} required={discardUsage} placeholder={discardUsage ? "Why is this stock being discarded?" : "e.g. Used for today's service"} /></label>
+          </div>
+          <div className="fifo-preview"><div><span className="fifo-preview-icon"><ShieldCheck size={18} /></span><span><strong>First expiring, first out</strong><small>We&apos;ll use the batch with the nearest expiry first.</small></span></div>{formProduct?.batches[0] ? <p>NEXT UP <b>{formProduct.batches[0].batchCode}</b> <span>·</span> {number(formProduct.batches[0].quantity)} {formProduct.unit} <span>·</span> received {dateLabel(formProduct.batches[0].receivedDate)}{formProduct.batches[0].expiryDate ? ` · expires ${dateLabel(formProduct.batches[0].expiryDate)}` : ""}</p> : <p>No stock available for this product yet.</p>}</div>
+        </> : <div className="modal-empty"><Package size={24} /><strong>No products yet</strong><p>Add a product and receive some stock first.</p><button type="button" onClick={() => setModal("create")}>Create a product <ArrowRight size={14} /></button></div>}
+        <div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="button button-primary" disabled={busy || !data.products.length || !formProductId}>{busy ? "Saving..." : discardUsage ? "Record discard" : "Record usage"}</button></div>
+      </form>
+    </ModalShell>}
     {modal === "detail" && selected && <ModalShell close={() => setModal(null)} wide><div className="detail-header"><ProductImage product={selected} size="large" /><div><div className="detail-eyebrow">PRODUCT DETAILS <span>·</span> {selected.sku}</div><h2>{selected.name}</h2><p>{selected.category} <span>·</span> Tracked in {selected.unit}</p></div><StatusPill status={selected.status} /></div><ModalError message={formError} /><div className="detail-stats"><div><small>IN STOCK</small><strong>{number(selected.quantity)} <span>{selected.unit}</span></strong></div><div><small>AVG. MONTHLY USAGE</small><strong>{number(selected.averageMonthly)} <span>{selected.unit}</span></strong></div><div><small>REORDER POINT</small><strong>{number(selected.reorderLevel)} <span>{selected.unit}</span></strong></div><div><small>STOCK VALUE</small><strong>{money(selected.quantity * selected.unitCost)}</strong></div></div>{selected.supplierOffers.length > 0 && <section className="supplier-offers-detail"><div className="detail-section-heading"><h3>Supplier SKUs &amp; costs</h3></div><div className="supplier-offers-list">{selected.supplierOffers.map((offer) => <div className="supplier-offer-summary" key={offer.id}><strong>{offer.supplierName}</strong><span>SKU {offer.sku}</span><span>{money(offer.unitCost)} / unit</span></div>)}</div></section>}<div className="detail-section-heading"><div><h3>Batch inventory <span className="count-badge">{selected.batches.length}</span></h3><p>Batches nearest to expiry are shown first.</p></div><button className="text-link" onClick={() => openModal("help")}>About expiry-first usage <ArrowRight size={13} /></button></div><div className="batch-table-wrap"><table className="batch-table"><thead><tr><th>BATCH</th><th>SUPPLIER</th><th>SUPPLIER SKU</th><th>UNIT COST</th><th>RECEIVED</th><th>EXPIRY</th><th>REMAINING</th><th /></tr></thead><tbody>{selected.batches.map((batch, index) => <tr key={batch.id}><td><strong>{batch.batchCode}</strong>{index === 0 && <span className="fifo-tag">NEXT TO USE</span>}</td><td>{batch.supplierName ?? "Not recorded"}</td><td>{batch.supplierSku ?? "—"}</td><td>{batch.unitCost === null ? "—" : money(batch.unitCost)}</td><td>{dateLabel(batch.receivedDate, true)}</td><td><span>{dateLabel(batch.expiryDate, true)}</span>{batch.expiryDate && <small className={batch.daysUntilExpiry !== null && batch.daysUntilExpiry <= data.settings.expiryAlertDays ? "expiry-sub" : ""}>{expiryLabel(batch.daysUntilExpiry)}</small>}</td><td><strong>{number(batch.quantity)} {selected.unit}</strong></td><td>{batch.daysUntilExpiry !== null && batch.daysUntilExpiry < 0 && <button className="discard-link" disabled={busy} onClick={() => discardBatch(selected, batch.id, batch.batchCode)}>Discard</button>}</td></tr>)}</tbody></table>{!selected.batches.length && <div className="batch-empty">No stock on hand. Receive stock to create a batch.</div>}</div><p className="detail-footnote"><InfoIcon /> Average monthly usage = total usage over the last 12 calendar months divided by the number of months with recorded usage.</p><div className="detail-actions"><button className="delete-button" onClick={() => deleteProduct(selected)} disabled={busy}><Trash2 size={15} /> Delete</button><span /><button className="button button-secondary" onClick={() => openModal("edit", selected.id)}>Edit product</button><button className="button button-secondary" onClick={() => openModal("use", selected.id)}><ArrowUpRight size={15} /> Log usage</button><button className="button button-primary" onClick={() => openModal("receive", selected.id)}><Plus size={16} /> Add stock</button></div></ModalShell>}
     {modal === "edit" && selected && <ModalShell close={() => setModal(null)} wide><ModalHeading icon={<SlidersHorizontal size={20} />} title="Edit product" description={`Update the details for ${selected.name}.`} /><form onSubmit={(event) => submitForm(event, "update-product", "Product details updated.")}><ModalError message={formError} /><ProductFields product={selected} /><SupplierOfferFields offers={selected.supplierOffers} /><div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => openModal("detail", selected.id)}>Back</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Saving..." : "Save changes"}</button></div></form></ModalShell>}
     {modal === "settings" && <ModalShell close={() => setModal(null)}><ModalHeading icon={<Settings2 size={20} />} title="Inventory settings" description="Make your alerts work for your inventory." /><form onSubmit={(event) => submitForm(event, "settings", "Alert settings saved.")}><ModalError message={formError} /><div className="form-grid"><label className="field field--full"><span>Expiry alert window <em>*</em></span><div className="input-with-suffix"><input name="expiryAlertDays" type="number" min="1" max="365" step="1" defaultValue={data.settings.expiryAlertDays} required /><span>days</span></div><small>We&apos;ll flag batches that expire within this many days.</small></label></div><div className="settings-info"><ShieldCheck size={18} /><div><strong>Low stock alerts</strong><p>Each product has its own reorder point. Edit a product to change it.</p></div></div><div className="settings-backup"><div><strong>Back up your data</strong><p>Download a copy of this device&apos;s SQLite database.</p></div><button type="button" onClick={exportDatabase}><Database size={14} /> Download .sqlite</button></div><div className="settings-danger"><div><strong>Start with a clean slate</strong><p>Remove all products, batches, and movement history.</p></div><button type="button" onClick={clearInventory} disabled={busy}>Clear inventory</button></div><div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Saving..." : "Save settings"}</button></div></form></ModalShell>}
-    {modal === "help" && <ModalShell close={() => setModal(null)}><ModalHeading icon={<Sparkles size={20} />} title="A little guide to expiry-first usage" description="Less guesswork, less waste, happier shelves." /><div className="help-list"><div><span>01</span><p><strong>First expiring, first out</strong>When you log usage, the batch expiring soonest is used first. If expiry dates match, it uses the older received batch first.</p></div><div><span>02</span><p><strong>Keep an eye on expiry</strong>Batches approaching their expiry date appear in Alerts. Expired batches can&apos;t be used; discard them from the product&apos;s batch details first.</p></div><div><span>03</span><p><strong>Know what might go to waste</strong>We estimate stock at risk using the last 12 calendar months of usage, divided by the number of months with recorded usage. It&apos;s a helpful forecast, not a guarantee.</p></div><div><span>04</span><p><strong>Make it yours</strong>This workspace starts empty. Add your own products whenever you&apos;re ready.</p></div></div><div className="modal-actions"><button className="button button-primary" onClick={() => setModal(null)}>Got it <Check size={16} /></button></div></ModalShell>}
+    {modal === "help" && <ModalShell close={() => setModal(null)}><ModalHeading icon={<Sparkles size={20} />} title="A little guide to expiry-first usage" description="Less guesswork, less waste, happier shelves." /><div className="help-list"><div><span>01</span><p><strong>First expiring, first out</strong>When you log usage, the batch expiring soonest is used first. If expiry dates match, it uses the older received batch first.</p></div><div><span>02</span><p><strong>Keep an eye on expiry</strong>Batches approaching their expiry date appear in Alerts. You can discard stock from batch details or choose Discard in Log usage; discarding requires a note.</p></div><div><span>03</span><p><strong>Know what might go to waste</strong>We estimate stock at risk using the last 12 calendar months of usage, divided by the number of months with recorded usage. It&apos;s a helpful forecast, not a guarantee.</p></div><div><span>04</span><p><strong>Make it yours</strong>This workspace starts empty. Add your own products whenever you&apos;re ready.</p></div></div><div className="modal-actions"><button className="button button-primary" onClick={() => setModal(null)}>Got it <Check size={16} /></button></div></ModalShell>}
     {modal === "install" && <ModalShell close={() => setModal(null)}><ModalHeading icon={<MonitorDown size={21} />} title="Procurement Inventory on your desktop" description="Keep your inventory just a click away." /><div className="install-copy"><p>Procurement Inventory can be installed as a standalone desktop app from a supported browser.</p><div><span>1</span>Open this page in Chrome or Edge.</div><div><span>2</span>Choose <strong>Install app</strong> from the address bar or browser menu.</div><div><span>3</span>Launch Procurement Inventory from your desktop or applications list.</div><p>Your inventory is stored in this browser&apos;s SQLite database. Installing keeps the same data on the same device and browser profile.</p></div><div className="modal-actions"><button className="button button-primary" onClick={() => setModal(null)}>Sounds good <Check size={16} /></button></div></ModalShell>}
   </div>;
 }
