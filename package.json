@@ -44,15 +44,15 @@
     }
   },
   "devDependencies": {
-    "@types/sql.js": "^1.16.1",
     "@tailwindcss/postcss": "4.1.17",
     "@types/node": "22.19.15",
     "@types/pg": "8.18.0",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
+    "@types/sql.js": "^1.16.1",
     "dotenv": "17.3.1",
-    "drizzle-orm": "0.45.2",
     "drizzle-kit": "0.31.10",
+    "drizzle-orm": "0.45.2",
     "electron": "45.6.0",
     "electron-builder": "26.18.0",
     "eslint": "9.39.4",
@@ -60,12 +60,15 @@
     "idb-keyval": "^6.3.0",
     "lucide-react": "^1.81.0",
     "next": "16.5.0",
-    "postcss": "8.5.23",
     "pg": "8.20.0",
+    "postcss": "8.5.23",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "sql.js": "^1.17.0",
     "tailwindcss": "4.1.17",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "nodemailer": "^10.6.6"
   }
 }
