@@ -158,7 +158,7 @@ async function saveEmailSender(senderEmail, appPassword) {
   return { senderEmail, configured: true };
 }
 
-async function sendGmailMessage(sender, recipient, subject, text) {
+async function sendGmailMessage(sender, recipient, subject, text, html) {
   const transporter = nodemailer.createTransport({
     host: "smtp.gmail.com",
     port: 465,
@@ -174,6 +174,7 @@ async function sendGmailMessage(sender, recipient, subject, text) {
       to: recipient,
       subject,
       text,
+      html,
     });
   } catch (error) {
     console.error("Gmail email delivery failed", error);
@@ -312,26 +313,146 @@ function getExpiryNotificationCopy(alerts) {
   };
 }
 
-function getExpiryEmailCopy(alerts, date = new Date()) {
-  const lines = alerts.map((alert) => {
-    const status = alert.type === "expired"
-      ? `EXPIRED${alert.expiryDate ? ` on ${alert.expiryDate}` : ""}`
-      : `expires ${alert.expiryDate || "soon"}${Number.isInteger(alert.daysUntilExpiry) ? ` (${alert.daysUntilExpiry} days)` : ""}`;
-    const batch = alert.batchCode ? `, batch ${alert.batchCode}` : "";
-    const quantity = Number.isFinite(alert.quantity) && alert.unit
-      ? ` — ${alert.quantity} ${alert.unit}`
-      : "";
-    return `- ${alert.productName}${batch}: ${status}${quantity}`;
+function escapeEmailHtml(value) {
+  return String(value).replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;",
+  })[character]);
+}
+
+function formatEmailDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) return "Not recorded";
+  return new Date(`${value}T00:00:00Z`).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
   });
+}
+
+function getExpiryStatusCopy(alert) {
+  if (alert.type === "expired") {
+    if (Number.isInteger(alert.daysUntilExpiry) && alert.daysUntilExpiry < 0) {
+      const days = Math.abs(alert.daysUntilExpiry);
+      return days === 1 ? "Expired yesterday" : `Expired ${days} days ago`;
+    }
+    return "Expired";
+  }
+  if (alert.daysUntilExpiry === 0) return "Expires today";
+  if (alert.daysUntilExpiry === 1) return "Expires tomorrow";
+  if (Number.isInteger(alert.daysUntilExpiry)) return `Expires in ${alert.daysUntilExpiry} days`;
+  return "Expiring soon";
+}
+
+function emailHtmlShell({ title, dateLabel, intro, content }) {
+  return `<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:24px 12px;background:#f3f6f3;font-family:Arial,Helvetica,sans-serif;color:#29382f;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+      <tr><td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:680px;border-collapse:collapse;background:#ffffff;border:1px solid #e5ebe5;border-radius:12px;overflow:hidden;">
+          <tr><td style="padding:22px 28px;background:#286449;color:#ffffff;">
+            <div style="font-size:11px;font-weight:bold;letter-spacing:1.4px;">PROCUREMENT MONITORING</div>
+            <div style="margin-top:5px;font-size:13px;color:#d9eadf;">Inventory email</div>
+          </td></tr>
+          <tr><td style="padding:28px 28px 8px;">
+            <div style="font-size:12px;color:#78877c;">${escapeEmailHtml(dateLabel)}</div>
+            <h1 style="margin:8px 0 10px;font-size:24px;line-height:1.3;color:#26382c;">${escapeEmailHtml(title)}</h1>
+            <p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:#68776c;">${escapeEmailHtml(intro)}</p>
+            ${content}
+          </td></tr>
+          <tr><td style="padding:18px 28px;border-top:1px solid #edf1ed;font-size:11px;line-height:1.6;color:#89968c;">
+            This message was sent by Procurement Monitoring. Review your inventory in the desktop app.
+          </td></tr>
+        </table>
+      </td></tr>
+    </table>
+  </body>
+</html>`;
+}
+
+function getExpiryEmailCopy(alerts, date = new Date()) {
+  const expiredCount = alerts.filter((alert) => alert.type === "expired").length;
+  const expiringCount = alerts.length - expiredCount;
+  const formattedDate = date.toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+  const lines = alerts.map((alert) => {
+    const status = alert.type === "expired" ? "EXPIRED" : "EXPIRING SOON";
+    const batch = alert.batchCode ? `Batch ${alert.batchCode}` : "Batch not recorded";
+    const quantity = Number.isFinite(alert.quantity) && alert.unit
+      ? `${alert.quantity} ${alert.unit} remaining`
+      : "Remaining quantity not recorded";
+    return `- ${status}: ${alert.productName} | ${batch} | ${getExpiryStatusCopy(alert)} | Expiry: ${formatEmailDate(alert.expiryDate)} | ${quantity}`;
+  });
+  const rows = alerts.map((alert) => {
+    const expired = alert.type === "expired";
+    const status = expired ? "Expired" : "Expiring soon";
+    const badgeStyle = expired
+      ? "background:#fff0ed;color:#a94f3e;"
+      : "background:#fff6e8;color:#9a6a20;";
+    const batch = alert.batchCode
+      ? `<div style="margin-top:4px;font-size:12px;color:#78877c;">Batch ${escapeEmailHtml(alert.batchCode)}</div>`
+      : "";
+    const quantity = Number.isFinite(alert.quantity) && alert.unit
+      ? `${alert.quantity} ${alert.unit}`
+      : "—";
+    return `<tr>
+      <td style="padding:13px 10px;border-bottom:1px solid #edf1ed;vertical-align:top;"><span style="display:inline-block;padding:5px 8px;border-radius:5px;font-size:11px;font-weight:bold;white-space:nowrap;${badgeStyle}">${status}</span></td>
+      <td style="padding:13px 10px;border-bottom:1px solid #edf1ed;vertical-align:top;font-size:13px;font-weight:bold;color:#34483a;">${escapeEmailHtml(alert.productName)}${batch}</td>
+      <td style="padding:13px 10px;border-bottom:1px solid #edf1ed;vertical-align:top;font-size:12px;color:#53675a;white-space:nowrap;">${escapeEmailHtml(formatEmailDate(alert.expiryDate))}<div style="margin-top:4px;color:#89968c;">${escapeEmailHtml(getExpiryStatusCopy(alert))}</div></td>
+      <td style="padding:13px 10px;border-bottom:1px solid #edf1ed;vertical-align:top;font-size:12px;color:#53675a;white-space:nowrap;">${escapeEmailHtml(quantity)}</td>
+    </tr>`;
+  });
+  const subject = `Inventory expiry reminder: ${alerts.length} ${alerts.length === 1 ? "batch" : "batches"} to review`;
+  const summary = [
+    "DAILY INVENTORY EXPIRY REMINDER",
+    `Report date: ${formattedDate}`,
+    `Batches needing attention: ${alerts.length}`,
+    `Expired: ${expiredCount} | Expiring soon: ${expiringCount}`,
+    "",
+    "BATCH DETAILS",
+    ...lines,
+    "",
+    "Open Procurement Monitoring and review Alerts & insights.",
+  ].join("\n");
+  const content = `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 22px;border-collapse:separate;border-spacing:8px 0;">
+      <tr>
+        <td style="width:50%;padding:14px 16px;background:#fff2ef;border-radius:8px;">
+          <div style="font-size:11px;font-weight:bold;letter-spacing:.5px;color:#a94f3e;">EXPIRED</div>
+          <div style="margin-top:5px;font-size:22px;font-weight:bold;color:#713d34;">${expiredCount}</div>
+        </td>
+        <td style="width:50%;padding:14px 16px;background:#fff7e9;border-radius:8px;">
+          <div style="font-size:11px;font-weight:bold;letter-spacing:.5px;color:#9a6a20;">EXPIRING SOON</div>
+          <div style="margin-top:5px;font-size:22px;font-weight:bold;color:#70572e;">${expiringCount}</div>
+        </td>
+      </tr>
+    </table>
+    <h2 style="margin:0 0 8px;font-size:15px;color:#34483a;">Batches to review</h2>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+      <thead><tr style="background:#f6f8f6;text-align:left;">
+        <th style="padding:10px;font-size:10px;letter-spacing:.5px;color:#78877c;">STATUS</th>
+        <th style="padding:10px;font-size:10px;letter-spacing:.5px;color:#78877c;">ITEM / BATCH</th>
+        <th style="padding:10px;font-size:10px;letter-spacing:.5px;color:#78877c;">EXPIRY</th>
+        <th style="padding:10px;font-size:10px;letter-spacing:.5px;color:#78877c;">REMAINING</th>
+      </tr></thead>
+      <tbody>${rows.join("")}</tbody>
+    </table>`;
   return {
-    subject: `Daily inventory expiry reminder — ${alerts.length} ${alerts.length === 1 ? "batch" : "batches"}`,
-    text: [
-      `Inventory expiry summary for ${date.toLocaleDateString("en-US")}:`,
-      "",
-      ...lines,
-      "",
-      "Open Procurement Monitoring to review these batches.",
-    ].join("\n"),
+    subject,
+    text: summary,
+    html: emailHtmlShell({
+      title: `${alerts.length} ${alerts.length === 1 ? "batch needs" : "batches need"} your attention`,
+      dateLabel: formattedDate,
+      intro: "Here is your daily summary of inventory that has expired or is approaching expiry.",
+      content,
+    }),
   };
 }
 
@@ -349,7 +470,7 @@ async function sendDailyExpiryEmail(today) {
     const sender = await loadEmailSender();
     if (!sender) return;
     const message = getExpiryEmailCopy(expiryAlerts);
-    await sendGmailMessage(sender, expiryAlertsRecipient, message.subject, message.text);
+    await sendGmailMessage(sender, expiryAlertsRecipient, message.subject, message.text, message.html);
     reminderState.lastEmailSentDate = today;
     saveReminderState();
   } catch (error) {
@@ -443,7 +564,20 @@ async function registerEmailHandlers() {
       sender,
       recipient,
       "Procurement Monitoring test email",
-      "This is a test email. Your Gmail sender is configured for daily expiry reminders.",
+      "Your Procurement Monitoring email setup is working.\n\nThis is a test message confirming that your saved Gmail sender can deliver email. Daily expiry reminders are scheduled for 10:30 AM local time when batches need attention.",
+      emailHtmlShell({
+        title: "Email setup is working",
+        dateLabel: new Date().toLocaleDateString("en-US", {
+          weekday: "long",
+          month: "long",
+          day: "numeric",
+          year: "numeric",
+        }),
+        intro: "Your Gmail sender is configured and able to deliver email.",
+        content: `<div style="padding:16px;background:#f2f7f3;border:1px solid #e3eee5;border-radius:8px;font-size:13px;line-height:1.7;color:#53675a;">
+          This is a test message. Daily expiry reminders are scheduled for <strong>10:30 AM local time</strong> when inventory batches need attention.
+        </div>`,
+      }),
     );
     return true;
   });
