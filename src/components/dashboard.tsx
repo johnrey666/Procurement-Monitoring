@@ -201,6 +201,11 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
     const timeout = window.setTimeout(() => setToast(""), 3500);
     return () => window.clearTimeout(timeout);
   }, [toast]);
+  useEffect(() => window.procurementDesktop?.onOpenAlerts(() => {
+    setView("alerts");
+    setSidebarOpen(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }), []);
 
   function navigate(next: View) { setView(next); setSidebarOpen(false); window.scrollTo({ top: 0, behavior: "smooth" }); }
   function openModal(next: Modal, id?: number) {
@@ -297,6 +302,15 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
       .catch((error) => { if (active) { setLoadError(error instanceof Error ? error.message : "Unable to open your local database."); setLoading(false); } });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (loading || loadError) return;
+    window.procurementDesktop?.updateExpiryAlerts(
+      data.alerts
+        .filter((alert) => alert.type === "expired" || alert.type === "expiring")
+        .map(({ type, productName }) => ({ type, productName })),
+    );
+  }, [data.alerts, loadError, loading]);
 
   if (loading) return <div className="app-loading"><span className="app-loading-mark"><Database size={25} /></span><strong>Opening procurement inventory…</strong><p>Loading SQLite data from this device.</p></div>;
   if (loadError) return <div className="app-loading app-loading--error"><span className="app-loading-mark"><AlertCircle size={25} /></span><strong>Could&apos;t open your database</strong><p>{loadError}</p><button className="button button-primary" onClick={() => window.location.reload()}>Try again</button></div>;

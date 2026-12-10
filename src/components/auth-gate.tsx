@@ -37,6 +37,7 @@ export default function AuthGate() {
   }
 
   function handleLogout() {
+    window.procurementDesktop?.updateExpiryAlerts([]);
     window.localStorage.removeItem(SESSION_KEY);
     setAuthenticated(false);
     setUsername("admin");
