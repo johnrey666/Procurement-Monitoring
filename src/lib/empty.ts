@@ -18,7 +18,7 @@ export function emptyDashboard(): DashboardData {
     alerts: [],
     movements: [],
     monthly: emptyMonthly(),
-    settings: { expiryAlertDays: 30 },
+    settings: { expiryAlertDays: 30, email: "" },
     stats: {
       totalProducts: 0,
       totalValue: 0,

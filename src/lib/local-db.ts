@@ -26,7 +26,7 @@ type ProductRow = { id: number; name: string; sku: string; category: string; uni
 type BatchRow = { id: number; product_id: number; batch_code: string; initial_quantity: number; quantity: number; received_date: string; expiry_date: string | null; supplier_id: number | null; supplier_sku: string | null; unit_cost: number | null };
 type MovementRow = { id: number; product_id: number; batch_id: number | null; type: string; quantity: number; note: string | null; happened_at: string };
 type SupplierOfferRow = { id: number; product_id: number; supplier_id: number; supplier_name: string; sku: string; unit_cost: number };
-type SettingRow = { id: number; expiry_alert_days: number };
+type SettingRow = { id: number; expiry_alert_days: number; email: string };
 
 function compareBatchPriority(a: BatchRow, b: BatchRow) {
   if (a.expiry_date !== b.expiry_date) {
@@ -115,13 +115,15 @@ function initialize(db: Database) {
     );
     CREATE TABLE IF NOT EXISTS settings (
       id INTEGER PRIMARY KEY CHECK (id = 1),
-      expiry_alert_days INTEGER NOT NULL DEFAULT 30
+      expiry_alert_days INTEGER NOT NULL DEFAULT 30,
+      email TEXT NOT NULL DEFAULT ''
     );
     INSERT OR IGNORE INTO settings (id, expiry_alert_days) VALUES (1, 30);
   `);
   ensureColumn(db, "batches", "supplier_id", "INTEGER REFERENCES suppliers(id) ON DELETE SET NULL");
   ensureColumn(db, "batches", "supplier_sku", "TEXT");
   ensureColumn(db, "batches", "unit_cost", "REAL");
+  ensureColumn(db, "settings", "email", "TEXT NOT NULL DEFAULT ''");
 }
 
 async function persist(db: Database) {
@@ -170,6 +172,7 @@ function computeDashboard(db: Database): DashboardData {
   }
   const settingRows = queryAll<SettingRow>(db, "SELECT * FROM settings WHERE id = 1 LIMIT 1");
   const expiryAlertDays = settingRows[0]?.expiry_alert_days ?? 30;
+  const email = settingRows[0]?.email ?? "";
   const now = Date.now();
   const alerts: InventoryAlert[] = [];
 
@@ -292,7 +295,7 @@ function computeDashboard(db: Database): DashboardData {
     alerts,
     movements,
     monthly,
-    settings: { expiryAlertDays },
+    settings: { expiryAlertDays, email },
     stats: {
       totalProducts: products.length,
       totalValue: round(products.reduce((sum, product) => sum + product.quantity * product.unitCost, 0)),
@@ -473,7 +476,11 @@ export async function performLocalAction(input: Record<string, unknown>): Promis
     } else if (action === "settings") {
       const days = Number(input.expiryAlertDays);
       if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error("Alert window must be between 1 and 365 days.");
-      execute(db, "UPDATE settings SET expiry_alert_days = ? WHERE id = 1", [days]);
+      const email = typeof input.email === "string" ? input.email.trim() : "";
+      if (email.length > 254 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+        throw new Error("Enter a valid email address.");
+      }
+      execute(db, "UPDATE settings SET expiry_alert_days = ?, email = ? WHERE id = 1", [days, email]);
     } else {
       throw new Error("Unknown action.");
     }
