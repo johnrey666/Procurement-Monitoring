@@ -114,12 +114,23 @@ async function loadEmailSender() {
     throw new Error("Secure storage is unavailable on this device.");
   }
 
-  let saved;
+  let decrypted;
   try {
-    saved = JSON.parse(await safeStorage.decryptStringAsync(Buffer.from(encrypted, "base64")));
+    const encryptedBuffer = Buffer.from(encrypted, "base64");
+    decrypted = await safeStorage.decryptStringAsync(encryptedBuffer);
+    if (decrypted.shouldReEncrypt) {
+      decrypted = await safeStorage.decryptStringAsync(encryptedBuffer);
+    }
   } catch (error) {
     console.error("Unable to decrypt saved Gmail sender settings", error);
     throw new Error("Saved Gmail sender settings could not be read. Save the sender details again.");
+  }
+  let saved;
+  try {
+    saved = JSON.parse(decrypted.result);
+  } catch (error) {
+    console.error("Saved Gmail sender settings are not valid JSON", error);
+    throw new Error("Saved Gmail sender settings are invalid. Save the sender details again.");
   }
   if (!saved || !isValidEmailAddress(saved.senderEmail) || typeof saved.appPassword !== "string") {
     throw new Error("Saved Gmail sender settings are invalid. Save the sender details again.");
