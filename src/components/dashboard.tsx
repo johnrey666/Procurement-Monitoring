@@ -8,7 +8,7 @@ import {
   Package, PackageCheck, PackagePlus, Plus, Search, Settings2, ShieldCheck, SlidersHorizontal,
   Sparkles, Trash2, TrendingDown, X,
 } from "lucide-react";
-import type { DashboardData, InventoryProduct, SupplierOffer } from "@/lib/types";
+import type { DashboardData, InventoryProduct, MonthMovement, SupplierOffer } from "@/lib/types";
 import { exportDatabaseFile, loadLocalDashboard, performLocalAction } from "@/lib/local-db";
 import { ActivityCard, ActivityRows, AlertRows, AttentionCard, dateLabel, expiryLabel, InventoryTable, MetricCard, money, MovementChart, number, ProductImage, StatusPill, StockHealth } from "./dashboard-parts";
 
@@ -174,6 +174,7 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
   const [activityFilter, setActivityFilter] = useState("all");
   const [activityProductFilter, setActivityProductFilter] = useState("all");
   const [activitySupplierFilter, setActivitySupplierFilter] = useState("all");
+  const [overviewMovementFilter, setOverviewMovementFilter] = useState("all");
   const [activityLimit, setActivityLimit] = useState(20);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -374,6 +375,43 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
     (activityProductFilter === "all" || String(movement.productId) === activityProductFilter) &&
     (activitySupplierFilter === "all" || (activitySupplierFilter === "none" ? movement.supplierId === null : String(movement.supplierId) === activitySupplierFilter)),
   );
+  const overviewMovementOptions = useMemo(() => {
+    const options: Array<{ value: string; label: string }> = [{ value: "all", label: "All products" }];
+    const names = new Map<string, string>();
+    for (const product of data.products) {
+      names.set(product.name, `name:${product.name}`);
+    }
+    for (const [name, value] of Array.from(names).sort(([a], [b]) => a.localeCompare(b))) {
+      options.push({ value, label: name });
+    }
+    return options;
+  }, [data.products]);
+  const overviewMonthly = useMemo<MonthMovement[]>(() => {
+    const now = new Date();
+    const nowTime = now.getTime();
+    return Array.from({ length: 6 }, (_, index) => {
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (5 - index), 1));
+      const rows = data.movements.filter((movement) => {
+        if (overviewMovementFilter !== "all") {
+          if (overviewMovementFilter.startsWith("name:")) {
+            const productName = overviewMovementFilter.slice("name:".length);
+            if (movement.productName !== productName) return false;
+          }
+        }
+        const time = new Date(movement.happenedAt).getTime();
+        const date = new Date(time);
+        return date.getUTCFullYear() === month.getUTCFullYear()
+          && date.getUTCMonth() === month.getUTCMonth()
+          && time <= nowTime;
+      });
+      const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+      return {
+        label: month.toLocaleString("en-US", { month: "short", timeZone: "UTC" }),
+        received: round(rows.filter((movement) => movement.type === "received").reduce((sum, movement) => sum + movement.quantity, 0)),
+        used: round(rows.filter((movement) => movement.type === "used").reduce((sum, movement) => sum + movement.quantity, 0)),
+      };
+    });
+  }, [data.movements, overviewMovementFilter]);
   const prettyDate = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
 
   useEffect(() => {
@@ -429,7 +467,7 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
             <MetricCard title="Low stock items" value={data.stats.lowStockCount} detail="At or below reorder point" icon={TrendingDown} tone="amber" onClick={() => { setStatusFilter("low"); setCategoryFilter("all"); setQuery(""); navigate("inventory"); }} />
             <MetricCard title="Expiring soon" value={data.stats.expiringBatchCount} detail={`Batches within ${data.settings.expiryAlertDays} days`} icon={CalendarClock} tone="rose" onClick={() => navigate("alerts")} />
           </div>
-          <div className="overview-chart-grid"><MovementChart monthly={data.monthly} onViewActivity={() => navigate("activity")} /><StockHealth stats={data.stats} onAlerts={() => navigate("alerts")} /></div>
+          <div className="overview-chart-grid"><MovementChart monthly={overviewMonthly} onViewActivity={() => navigate("activity")} productFilter={overviewMovementFilter} productFilterOptions={overviewMovementOptions} onProductFilterChange={setOverviewMovementFilter} /><StockHealth stats={data.stats} onAlerts={() => navigate("alerts")} /></div>
           <div className="overview-bottom-grid"><InventoryTable products={data.products.slice(0, 5)} totalCount={data.products.length} compact onViewAll={() => { setQuery(""); setStatusFilter("all"); setCategoryFilter("all"); navigate("inventory"); }} onDetails={(id) => openModal("detail", id)} onAddProduct={() => openModal("create")} /><div className="right-stack"><AttentionCard alerts={data.alerts} onDetails={(id) => openModal("detail", id)} onViewAll={() => navigate("alerts")} /><ActivityCard movements={data.movements} onDetails={(id) => openModal("detail", id)} onViewAll={() => navigate("activity")} /></div></div>
           <div className="page-end"><span>Saved locally with SQLite <span>✳</span></span><button onClick={exportCSV}><Download size={14} /> Export inventory report</button></div>
         </>}
