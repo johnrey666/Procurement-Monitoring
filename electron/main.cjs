@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { execFile } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
 const {
   app,
@@ -189,6 +190,30 @@ function applyLoginSetting() {
   app.setLoginItemSettings({
     openAtLogin: reminderState.openAtLogin,
     args: ["--hidden"],
+  });
+}
+
+function applyDailyReminderTask() {
+  if (!app.isPackaged || process.platform !== "win32") return;
+
+  const taskName = "Procurement Monitoring - Daily Expiry Reminders";
+  const taskCommand = `"${process.execPath}" --hidden --daily-reminders`;
+  const args = [
+    "/Create",
+    "/TN", taskName,
+    "/TR", taskCommand,
+    "/SC", "DAILY",
+    "/ST", "10:30",
+    "/RL", "LIMITED",
+    "/F",
+  ];
+
+  execFile("schtasks.exe", args, (error, stdout, stderr) => {
+    if (error) {
+      console.error("Unable to register the daily expiry reminder task", error.message, stderr || stdout);
+      return;
+    }
+    console.log("Daily expiry reminder task registered");
   });
 }
 
@@ -468,16 +493,21 @@ async function sendDailyExpiryEmail(today) {
   emailSendInProgress = true;
   try {
     const sender = await loadEmailSender();
-    if (!sender) return;
+    if (!sender) {
+      nextEmailRetryAt = Date.now() + 5 * 60_000;
+      console.error("Daily expiry email was not sent because no Gmail sender is configured.");
+      return;
+    }
     const message = getExpiryEmailCopy(expiryAlerts);
     await sendGmailMessage(sender, expiryAlertsRecipient, message.subject, message.text, message.html);
     reminderState.lastEmailSentDate = today;
+    nextEmailRetryAt = 0;
     saveReminderState();
   } catch (error) {
     console.error("Unable to send the daily expiry email", error);
+    nextEmailRetryAt = Date.now() + 5 * 60_000;
   } finally {
     emailSendInProgress = false;
-    nextEmailRetryAt = Date.now() + 5 * 60_000;
   }
 }
 
@@ -592,7 +622,7 @@ function installTray() {
     { label: "Open Procurement Monitoring", click: () => showMainWindow() },
     { type: "separator" },
     { label: "Expiry reminders run daily at 10:30 AM", enabled: false },
-    { label: "Close the window to keep reminders running", enabled: false },
+    { label: "A Windows task starts reminders even after closing", enabled: false },
     { type: "separator" },
     {
       label: "Launch at Windows sign-in",
@@ -611,11 +641,18 @@ function installTray() {
 }
 
 if (hasSingleInstanceLock) {
-  app.on("second-instance", () => showMainWindow());
+  app.on("second-instance", (_event, argv) => {
+    if (argv.some((argument) => argument === "--hidden" || argument === "--daily-reminders")) {
+      checkExpiryReminder();
+      return;
+    }
+    showMainWindow();
+  });
   app.whenReady().then(() => {
     if (process.platform === "win32") app.setAppUserModelId("com.procurementmonitoring.desktop");
     loadReminderState();
     applyLoginSetting();
+    applyDailyReminderTask();
     installAppProtocol();
     installTray();
     createWindow(!process.argv.includes("--hidden"));
@@ -625,6 +662,7 @@ if (hasSingleInstanceLock) {
       expiryAlerts = normalizeExpiryAlerts(alerts);
       expiryAlertsRecipient = isValidEmailAddress(recipientEmail) ? recipientEmail.trim() : "";
       alertSnapshotReady = true;
+      nextEmailRetryAt = 0;
       checkExpiryReminder();
     });
     reminderTimer = setInterval(checkExpiryReminder, 30_000);
