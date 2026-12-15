@@ -175,6 +175,7 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
   const [activityProductFilter, setActivityProductFilter] = useState("all");
   const [activitySupplierFilter, setActivitySupplierFilter] = useState("all");
   const [overviewMovementFilter, setOverviewMovementFilter] = useState("all");
+  const [activityMovementFilter, setActivityMovementFilter] = useState("all");
   const [activityLimit, setActivityLimit] = useState(20);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -412,6 +413,32 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
       };
     });
   }, [data.movements, overviewMovementFilter]);
+  const activityMonthly = useMemo<MonthMovement[]>(() => {
+    const now = new Date();
+    const nowTime = now.getTime();
+    return Array.from({ length: 6 }, (_, index) => {
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (5 - index), 1));
+      const rows = data.movements.filter((movement) => {
+        if (activityMovementFilter !== "all") {
+          if (activityMovementFilter.startsWith("name:")) {
+            const productName = activityMovementFilter.slice("name:".length);
+            if (movement.productName !== productName) return false;
+          }
+        }
+        const time = new Date(movement.happenedAt).getTime();
+        const date = new Date(time);
+        return date.getUTCFullYear() === month.getUTCFullYear()
+          && date.getUTCMonth() === month.getUTCMonth()
+          && time <= nowTime;
+      });
+      const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+      return {
+        label: month.toLocaleString("en-US", { month: "short", timeZone: "UTC" }),
+        received: round(rows.filter((movement) => movement.type === "received").reduce((sum, movement) => sum + movement.quantity, 0)),
+        used: round(rows.filter((movement) => movement.type === "used").reduce((sum, movement) => sum + movement.quantity, 0)),
+      };
+    });
+  }, [data.movements, activityMovementFilter]);
   const prettyDate = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
 
   useEffect(() => {
@@ -479,7 +506,7 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
           <div className="alert-stats"><div><CalendarClock size={18} /><span><strong>{data.stats.expiringBatchCount}</strong><small>expiring batches</small></span></div><div><TriangleAlertIcon /><span><strong>{data.stats.lowStockCount}</strong><small>low stock products</small></span></div><div><ClockIcon /><span><strong>{data.settings.expiryAlertDays} days</strong><small>expiry alert window</small></span></div></div>
           <section className="panel full-list-panel"><div className="panel-heading"><div><h2>All alerts <span className="count-badge">{data.alerts.length}</span></h2><p>Click an alert to see its product and batches</p></div></div><AlertRows alerts={data.alerts} onDetails={(id) => openModal("detail", id)} /></section></>}
         {view === "activity" && <><div className="page-intro inner-intro"><div><div className="page-kicker"><span /> WORKSPACE <i> / </i> STOCK ACTIVITY</div><h1>Stock activity</h1><p>Every stock movement, in one tidy timeline.</p></div><div className="intro-actions"><button className="button button-secondary" onClick={() => openModal("use")}><ArrowUpRight size={16} /> Log usage</button><button className="button button-primary" onClick={() => openModal("receive")}><Plus size={17} /> Add stock</button></div></div>
-          <div className="activity-page-grid"><MovementChart monthly={data.monthly} onViewActivity={() => document.getElementById("activity-history")?.scrollIntoView({ behavior: "smooth" })} /><div className="activity-explainer"><span><ArrowDownUp size={20} /></span><h2>Every movement matters.</h2><p>Keep your records up to date by receiving stock when it arrives and logging usage as you go.</p><div><strong>{number(data.stats.receivedThisMonth)}</strong><small>received this month</small></div><div><strong>{number(data.stats.usedThisMonth)}</strong><small>used this month</small></div></div></div>
+          <div className="activity-page-grid"><MovementChart monthly={activityMonthly} onViewActivity={() => document.getElementById("activity-history")?.scrollIntoView({ behavior: "smooth" })} productFilter={activityMovementFilter} productFilterOptions={overviewMovementOptions} onProductFilterChange={setActivityMovementFilter} /><div className="activity-explainer"><span><ArrowDownUp size={20} /></span><h2>Every movement matters.</h2><p>Keep your records up to date by receiving stock when it arrives and logging usage as you go.</p><div><strong>{number(data.stats.receivedThisMonth)}</strong><small>received this month</small></div><div><strong>{number(data.stats.usedThisMonth)}</strong><small>used this month</small></div></div></div>
           <section className="panel full-list-panel activity-history" id="activity-history"><div className="panel-heading"><div><h2>Activity history</h2><p>Your most recent stock movements</p></div><div className="activity-history-controls"><select className="activity-product-filter" aria-label="Filter by product" value={activityProductFilter} onChange={(event) => { setActivityProductFilter(event.target.value); setActivityLimit(20); }}><option value="all">All products</option>{data.products.map((product) => <option key={product.id} value={String(product.id)}>{product.name}</option>)}</select><select className="activity-supplier-filter" aria-label="Filter by supplier" value={activitySupplierFilter} onChange={(event) => { setActivitySupplierFilter(event.target.value); setActivityLimit(20); }}><option value="all">All suppliers</option><option value="none">No supplier recorded</option>{supplierOptions.map((supplier) => <option key={supplier.id} value={String(supplier.id)}>{supplier.name}</option>)}</select><div className="activity-filters">{[["all", "All"], ["received", "Received"], ["used", "Used"], ["discarded", "Discarded"]].map(([value, label]) => <button key={value} className={activityFilter === value ? "active" : ""} onClick={() => { setActivityFilter(value); setActivityLimit(20); }}>{label}</button>)}</div></div></div><ActivityRows movements={filteredMovements} onDetails={(id) => openModal("detail", id)} limit={activityLimit} emptyMessage="No movements match these filters." />{activityLimit < filteredMovements.length && <button className="panel-bottom-link" onClick={() => setActivityLimit((limit) => limit + 20)}>Show more activity <ArrowRight size={14} /></button>}</section></>}
       </main>
     </div>
