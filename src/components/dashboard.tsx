@@ -388,9 +388,8 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
     if (loading || loadError) return;
     window.procurementDesktop?.updateExpiryAlerts(
       data.alerts
-        .filter((alert) => alert.type === "expired" || alert.type === "expiring")
-        .map(({ type, productName, batchCode, expiryDate, daysUntilExpiry, quantity, unit }) => ({
-          type, productName, batchCode, expiryDate, daysUntilExpiry, quantity, unit,
+        .map(({ type, productName, batchCode, expiryDate, daysUntilExpiry, atRisk, quantity, reorderLevel, unit }) => ({
+          type, productName, batchCode, expiryDate, daysUntilExpiry, atRisk, quantity, reorderLevel, unit,
         })),
       data.settings.email,
     );

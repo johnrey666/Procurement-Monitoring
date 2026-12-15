@@ -327,14 +327,14 @@ function getExpiryNotificationCopy(alerts) {
   const productNames = [...new Set(alerts.map((alert) => alert.productName))];
   const productSummary = productNames.slice(0, 3).join(", ");
   const remainder = productNames.length > 3 ? ` and ${productNames.length - 3} more` : "";
-  const batchCount = alerts.length;
-  const batchLabel = batchCount === 1 ? "batch" : "batches";
+  const alertCount = alerts.length;
+  const alertLabel = alertCount === 1 ? "alert" : "alerts";
   const productLabel = productNames.length === 1 ? "product" : "products";
-  const verb = batchCount === 1 ? "needs" : "need";
+  const verb = alertCount === 1 ? "needs" : "need";
 
   return {
     title: "Expiry reminder",
-    body: `${batchCount} ${batchLabel} across ${productNames.length} ${productLabel} ${verb} attention: ${productSummary}${remainder}.`,
+    body: `${alertCount} ${alertLabel} across ${productNames.length} ${productLabel} ${verb} attention: ${productSummary}${remainder}.`,
   };
 }
 
@@ -359,6 +359,16 @@ function formatEmailDate(value) {
 }
 
 function getExpiryStatusCopy(alert) {
+  if (alert.type === "low") {
+    return Number.isFinite(alert.reorderLevel)
+      ? `Low stock · reorder at ${alert.reorderLevel}`
+      : "Low stock";
+  }
+  if (alert.type === "forecast") {
+    return Number.isFinite(alert.atRisk)
+      ? `Forecast risk · ~${alert.atRisk} may expire unused`
+      : "Forecast risk";
+  }
   if (alert.type === "expired") {
     if (Number.isInteger(alert.daysUntilExpiry) && alert.daysUntilExpiry < 0) {
       const days = Math.abs(alert.daysUntilExpiry);
@@ -401,7 +411,9 @@ function emailHtmlShell({ title, dateLabel, intro, content }) {
 
 function getExpiryEmailCopy(alerts, date = new Date()) {
   const expiredCount = alerts.filter((alert) => alert.type === "expired").length;
-  const expiringCount = alerts.length - expiredCount;
+  const expiringCount = alerts.filter((alert) => alert.type === "expiring").length;
+  const lowStockCount = alerts.filter((alert) => alert.type === "low").length;
+  const forecastCount = alerts.filter((alert) => alert.type === "forecast").length;
   const formattedDate = date.toLocaleDateString("en-US", {
     weekday: "long",
     month: "long",
@@ -409,7 +421,12 @@ function getExpiryEmailCopy(alerts, date = new Date()) {
     year: "numeric",
   });
   const lines = alerts.map((alert) => {
-    const status = alert.type === "expired" ? "EXPIRED" : "EXPIRING SOON";
+    const status = {
+      expired: "EXPIRED",
+      expiring: "EXPIRING SOON",
+      low: "LOW STOCK",
+      forecast: "FORECAST RISK",
+    }[alert.type];
     const batch = alert.batchCode ? `Batch ${alert.batchCode}` : "Batch not recorded";
     const quantity = Number.isFinite(alert.quantity) && alert.unit
       ? `${alert.quantity} ${alert.unit} remaining`
@@ -417,11 +434,14 @@ function getExpiryEmailCopy(alerts, date = new Date()) {
     return `- ${status}: ${alert.productName} | ${batch} | ${getExpiryStatusCopy(alert)} | Expiry: ${formatEmailDate(alert.expiryDate)} | ${quantity}`;
   });
   const rows = alerts.map((alert) => {
-    const expired = alert.type === "expired";
-    const status = expired ? "Expired" : "Expiring soon";
-    const badgeStyle = expired
-      ? "background:#fff0ed;color:#a94f3e;"
-      : "background:#fff6e8;color:#9a6a20;";
+    const statusConfig = {
+      expired: ["Expired", "background:#fff0ed;color:#a94f3e;"],
+      expiring: ["Expiring soon", "background:#fff6e8;color:#9a6a20;"],
+      low: ["Low stock", "background:#fff1ed;color:#b34d36;"],
+      forecast: ["Forecast risk", "background:#eef4ff;color:#4d6598;"],
+    }[alert.type];
+    const status = statusConfig[0];
+    const badgeStyle = statusConfig[1];
     const batch = alert.batchCode
       ? `<div style="margin-top:4px;font-size:12px;color:#78877c;">Batch ${escapeEmailHtml(alert.batchCode)}</div>`
       : "";
@@ -435,31 +455,39 @@ function getExpiryEmailCopy(alerts, date = new Date()) {
       <td style="padding:13px 10px;border-bottom:1px solid #edf1ed;vertical-align:top;font-size:12px;color:#53675a;white-space:nowrap;">${escapeEmailHtml(quantity)}</td>
     </tr>`;
   });
-  const subject = `Inventory expiry reminder: ${alerts.length} ${alerts.length === 1 ? "batch" : "batches"} to review`;
+  const subject = `Inventory attention summary: ${alerts.length} ${alerts.length === 1 ? "alert" : "alerts"} to review`;
   const summary = [
-    "DAILY INVENTORY EXPIRY REMINDER",
+    "DAILY INVENTORY ATTENTION SUMMARY",
     `Report date: ${formattedDate}`,
-    `Batches needing attention: ${alerts.length}`,
-    `Expired: ${expiredCount} | Expiring soon: ${expiringCount}`,
+    `Alerts needing attention: ${alerts.length}`,
+    `Expired: ${expiredCount} | Expiring soon: ${expiringCount} | Low stock: ${lowStockCount} | Forecast risk: ${forecastCount}`,
     "",
     "BATCH DETAILS",
     ...lines,
     "",
     "Open Procurement Monitoring and review Alerts & insights.",
   ].join("\n");
-  const content = `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 22px;border-collapse:separate;border-spacing:8px 0;">
+  const content = `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 22px;border-collapse:separate;border-spacing:6px 0;">
       <tr>
-        <td style="width:50%;padding:14px 16px;background:#fff2ef;border-radius:8px;">
+        <td style="width:25%;padding:12px 10px;background:#fff2ef;border-radius:8px;">
           <div style="font-size:11px;font-weight:bold;letter-spacing:.5px;color:#a94f3e;">EXPIRED</div>
           <div style="margin-top:5px;font-size:22px;font-weight:bold;color:#713d34;">${expiredCount}</div>
         </td>
-        <td style="width:50%;padding:14px 16px;background:#fff7e9;border-radius:8px;">
+        <td style="width:25%;padding:12px 10px;background:#fff7e9;border-radius:8px;">
           <div style="font-size:11px;font-weight:bold;letter-spacing:.5px;color:#9a6a20;">EXPIRING SOON</div>
           <div style="margin-top:5px;font-size:22px;font-weight:bold;color:#70572e;">${expiringCount}</div>
         </td>
+        <td style="width:25%;padding:12px 10px;background:#fff1ed;border-radius:8px;">
+          <div style="font-size:11px;font-weight:bold;letter-spacing:.5px;color:#b34d36;">LOW STOCK</div>
+          <div style="margin-top:5px;font-size:22px;font-weight:bold;color:#7f3d31;">${lowStockCount}</div>
+        </td>
+        <td style="width:25%;padding:12px 10px;background:#eef4ff;border-radius:8px;">
+          <div style="font-size:11px;font-weight:bold;letter-spacing:.5px;color:#4d6598;">FORECAST RISK</div>
+          <div style="margin-top:5px;font-size:22px;font-weight:bold;color:#465879;">${forecastCount}</div>
+        </td>
       </tr>
     </table>
-    <h2 style="margin:0 0 8px;font-size:15px;color:#34483a;">Batches to review</h2>
+    <h2 style="margin:0 0 8px;font-size:15px;color:#34483a;">Inventory alerts to review</h2>
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
       <thead><tr style="background:#f6f8f6;text-align:left;">
         <th style="padding:10px;font-size:10px;letter-spacing:.5px;color:#78877c;">STATUS</th>
@@ -473,9 +501,9 @@ function getExpiryEmailCopy(alerts, date = new Date()) {
     subject,
     text: summary,
     html: emailHtmlShell({
-      title: `${alerts.length} ${alerts.length === 1 ? "batch needs" : "batches need"} your attention`,
+      title: `${alerts.length} ${alerts.length === 1 ? "alert needs" : "alerts need"} your attention`,
       dateLabel: formattedDate,
-      intro: "Here is your daily summary of inventory that has expired or is approaching expiry.",
+      intro: "Here is your daily summary of inventory that needs attention.",
       content,
     }),
   };
@@ -546,7 +574,7 @@ function normalizeExpiryAlerts(alerts) {
     if (
       !alert ||
       typeof alert.productName !== "string" ||
-      (alert.type !== "expired" && alert.type !== "expiring")
+      !["expired", "expiring", "low", "forecast"].includes(alert.type)
     ) {
       console.error("Ignored an invalid expiry alert from the dashboard.");
       return [];
@@ -557,7 +585,9 @@ function normalizeExpiryAlerts(alerts) {
       batchCode: typeof alert.batchCode === "string" ? alert.batchCode.replace(/[\r\n]/g, " ").slice(0, 80) : "",
       expiryDate: typeof alert.expiryDate === "string" ? alert.expiryDate.slice(0, 10) : "",
       daysUntilExpiry: Number.isInteger(alert.daysUntilExpiry) ? alert.daysUntilExpiry : null,
+      atRisk: Number.isFinite(alert.atRisk) ? alert.atRisk : null,
       quantity: Number.isFinite(alert.quantity) ? alert.quantity : null,
+      reorderLevel: Number.isFinite(alert.reorderLevel) ? alert.reorderLevel : null,
       unit: typeof alert.unit === "string" ? alert.unit.replace(/[\r\n]/g, " ").slice(0, 30) : "",
     }];
   });

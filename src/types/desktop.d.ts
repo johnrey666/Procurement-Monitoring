@@ -2,7 +2,7 @@ import type { InventoryAlert } from "../lib/types";
 
 type DesktopExpiryAlert = Pick<
   InventoryAlert,
-  "type" | "productName" | "batchCode" | "expiryDate" | "daysUntilExpiry" | "quantity" | "unit"
+  "type" | "productName" | "batchCode" | "expiryDate" | "daysUntilExpiry" | "atRisk" | "quantity" | "reorderLevel" | "unit"
 >;
 type DesktopEmailSenderStatus = { senderEmail: string; configured: boolean };
 
