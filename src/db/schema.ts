@@ -45,4 +45,5 @@ export const movements = pgTable("movements", {
 export const inventorySettings = pgTable("inventory_settings", {
   id: integer("id").primaryKey().default(1),
   expiryAlertDays: integer("expiry_alert_days").notNull().default(30),
+  email: text("email").notNull().default(""),
 });

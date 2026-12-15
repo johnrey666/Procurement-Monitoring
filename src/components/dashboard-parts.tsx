@@ -55,7 +55,19 @@ export function MetricCard({ title, value, detail, icon: Icon, tone, onClick }: 
   return onClick ? <button className="metric-card metric-card--button" onClick={onClick}>{content}</button> : <div className="metric-card">{content}</div>;
 }
 
-export function MovementChart({ monthly, onViewActivity }: { monthly: MonthMovement[]; onViewActivity: () => void }) {
+export function MovementChart({
+  monthly,
+  onViewActivity,
+  productFilter,
+  productFilterOptions,
+  onProductFilterChange,
+}: {
+  monthly: MonthMovement[];
+  onViewActivity: () => void;
+  productFilter?: string;
+  productFilterOptions?: Array<{ value: string; label: string }>;
+  onProductFilterChange?: (value: string) => void;
+}) {
   const max = Math.max(100, ...monthly.flatMap((month) => [month.received, month.used]));
   const interval = Math.max(50, Math.ceil(max / 4 / 50) * 50);
   const ceiling = interval * 4;
@@ -67,7 +79,21 @@ export function MovementChart({ monthly, onViewActivity }: { monthly: MonthMovem
   return <section className="panel chart-card">
     <div className="panel-heading chart-heading">
       <div><div className="heading-with-icon"><h2>Stock movement</h2><span className="info-icon" title="Quantities received and used each month"><Info size={14} /></span></div><p>See how your stock is moving over time</p></div>
-      <span className="period-pill"><Clock3 size={13} /> Last 6 months</span>
+      <div className="chart-heading-controls">
+        {productFilterOptions && onProductFilterChange && (
+          <select
+            className="chart-product-filter"
+            aria-label="Filter stock movement by product"
+            value={productFilter}
+            onChange={(event) => onProductFilterChange(event.target.value)}
+          >
+            {productFilterOptions.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        )}
+        <span className="period-pill"><Clock3 size={13} /> Last 6 months</span>
+      </div>
     </div>
     <div className="chart-legend"><span><i className="legend-dot received-dot" />Stock received</span><span><i className="legend-dot used-dot" />Stock used</span><button onClick={onViewActivity}>View activity <ArrowRight size={13} /></button></div>
     <div className="chart-wrap">

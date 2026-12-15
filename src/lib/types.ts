@@ -78,7 +78,7 @@ export type DashboardData = {
   alerts: InventoryAlert[];
   movements: InventoryMovement[];
   monthly: MonthMovement[];
-  settings: { expiryAlertDays: number };
+  settings: { expiryAlertDays: number; email: string };
   stats: {
     totalProducts: number;
     totalValue: number;

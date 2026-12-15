@@ -4,11 +4,11 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import {
   AlertCircle, ArrowDownLeft, ArrowDownUp, ArrowRight, ArrowUpRight, Bell, Boxes,
   CalendarClock, Check, CheckCircle2, ChevronDown, ChevronRight,
-  ClipboardList, Database, Download, HelpCircle, LayoutDashboard, LogOut, Menu, MonitorDown, MoreHorizontal,
+  ClipboardList, Database, Download, HelpCircle, LayoutDashboard, LogOut, Mail, Menu, MonitorDown, MoreHorizontal,
   Package, PackageCheck, PackagePlus, Plus, Search, Settings2, ShieldCheck, SlidersHorizontal,
   Sparkles, Trash2, TrendingDown, X,
 } from "lucide-react";
-import type { DashboardData, InventoryProduct, SupplierOffer } from "@/lib/types";
+import type { DashboardData, InventoryProduct, MonthMovement, SupplierOffer } from "@/lib/types";
 import { exportDatabaseFile, loadLocalDashboard, performLocalAction } from "@/lib/local-db";
 import { ActivityCard, ActivityRows, AlertRows, AttentionCard, dateLabel, expiryLabel, InventoryTable, MetricCard, money, MovementChart, number, ProductImage, StatusPill, StockHealth } from "./dashboard-parts";
 
@@ -174,15 +174,23 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
   const [activityFilter, setActivityFilter] = useState("all");
   const [activityProductFilter, setActivityProductFilter] = useState("all");
   const [activitySupplierFilter, setActivitySupplierFilter] = useState("all");
+  const [overviewMovementFilter, setOverviewMovementFilter] = useState("all");
+  const [activityMovementFilter, setActivityMovementFilter] = useState("all");
   const [activityLimit, setActivityLimit] = useState(20);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState("");
   const [toast, setToast] = useState("");
   const [installEvent, setInstallEvent] = useState<InstallEvent | null>(null);
+  const [emailSender, setEmailSender] = useState("");
+  const [savedEmailSender, setSavedEmailSender] = useState("");
+  const [emailAppPassword, setEmailAppPassword] = useState("");
+  const [emailSenderConfigured, setEmailSenderConfigured] = useState(false);
+  const [emailSetupError, setEmailSetupError] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const selected = data.products.find((product) => product.id === selectedId);
   const formProduct = data.products.find((product) => product.id === formProductId);
+  const desktopEmailAvailable = typeof window !== "undefined" && Boolean(window.procurementDesktop);
 
   useEffect(() => {
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -190,7 +198,7 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
     const onKey = (event: KeyboardEvent) => {
       const tag = (event.target as HTMLElement | null)?.tagName;
       if (event.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") { event.preventDefault(); searchRef.current?.focus(); }
-      if (event.key === "Escape") { setModal(null); setSidebarOpen(false); }
+      if (event.key === "Escape") { setEmailAppPassword(""); setModal(null); setSidebarOpen(false); }
     };
     window.addEventListener("beforeinstallprompt", onInstall);
     window.addEventListener("keydown", onKey);
@@ -201,10 +209,33 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
     const timeout = window.setTimeout(() => setToast(""), 3500);
     return () => window.clearTimeout(timeout);
   }, [toast]);
+  useEffect(() => window.procurementDesktop?.onOpenAlerts(() => {
+    setView("alerts");
+    setSidebarOpen(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }), []);
+  useEffect(() => {
+    let active = true;
+    const desktop = window.procurementDesktop;
+    if (!desktop) return () => { active = false; };
+    desktop.getEmailSenderStatus()
+      .then((status) => {
+        if (!active) return;
+        setEmailSender(status.senderEmail);
+        setSavedEmailSender(status.senderEmail);
+        setEmailSenderConfigured(status.configured);
+      })
+      .catch((error) => {
+        if (active) setEmailSetupError(error instanceof Error ? error.message : "Unable to load Gmail sender settings.");
+      });
+    return () => { active = false; };
+  }, []);
 
   function navigate(next: View) { setView(next); setSidebarOpen(false); window.scrollTo({ top: 0, behavior: "smooth" }); }
   function openModal(next: Modal, id?: number) {
     setFormError("");
+      setEmailAppPassword("");
+      setEmailSetupError("");
     if (next === "use") setDiscardUsage(false);
     if (id !== undefined) setSelectedId(id);
     setFormProductId(id ?? data.products[0]?.id ?? null);
@@ -216,7 +247,11 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
     try {
       const result = await performLocalAction(payload);
       setData(result);
-      if (close) setModal(null);
+      if (close) {
+        setModal(null);
+        setEmailAppPassword("");
+        setEmailSetupError("");
+      }
       setToast(success);
       return true;
     } catch (error) {
@@ -227,7 +262,60 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
   async function submitForm(event: FormEvent<HTMLFormElement>, action: string, message: string) {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget).entries());
-    await runAction({ ...values, action, ...(action === "update-product" ? { productId: selectedId } : {}) }, message);
+    const senderNeedsSaving = action === "settings" &&
+      (emailAppPassword.length > 0 || emailSender.trim() !== savedEmailSender);
+    await runAction(
+      { ...values, action, ...(action === "update-product" ? { productId: selectedId } : {}) },
+      senderNeedsSaving ? "Settings saved. Save the Gmail sender below to enable email reminders." : message,
+      !senderNeedsSaving,
+    );
+  }
+  async function saveEmailSender() {
+    const desktop = window.procurementDesktop;
+    if (!desktop) {
+      setEmailSetupError("Gmail email delivery is available in the Windows desktop app only.");
+      return;
+    }
+    setBusy(true);
+    setEmailSetupError("");
+    try {
+      const status = await desktop.saveEmailSender(emailSender, emailAppPassword);
+      setEmailSender(status.senderEmail);
+      setSavedEmailSender(status.senderEmail);
+      setEmailSenderConfigured(status.configured);
+      setEmailAppPassword("");
+      setToast("Gmail sender saved securely on this device.");
+    } catch (error) {
+      setEmailSetupError(error instanceof Error ? error.message : "Unable to save the Gmail sender.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function sendTestEmail() {
+    const desktop = window.procurementDesktop;
+    if (!desktop) {
+      setEmailSetupError("Gmail email delivery is available in the Windows desktop app only.");
+      return;
+    }
+    if (!data.settings.email) {
+      setEmailSetupError("Add and save the notification email address before sending a test.");
+      return;
+    }
+    setBusy(true);
+    setEmailSetupError("");
+    try {
+      await desktop.sendTestEmail(data.settings.email);
+      setToast(`Test email sent to ${data.settings.email}.`);
+    } catch (error) {
+      setEmailSetupError(error instanceof Error ? error.message : "Unable to send the test email.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  function closeSettings() {
+    setEmailAppPassword("");
+    setEmailSetupError("");
+    setModal(null);
   }
   async function discardBatch(product: InventoryProduct, id: number, code: string) {
     if (!window.confirm(`Discard all remaining stock in expired batch ${code}? This cannot be undone.`)) return;
@@ -288,6 +376,69 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
     (activityProductFilter === "all" || String(movement.productId) === activityProductFilter) &&
     (activitySupplierFilter === "all" || (activitySupplierFilter === "none" ? movement.supplierId === null : String(movement.supplierId) === activitySupplierFilter)),
   );
+  const overviewMovementOptions = useMemo(() => {
+    const options: Array<{ value: string; label: string }> = [{ value: "all", label: "All products" }];
+    const names = new Map<string, string>();
+    for (const product of data.products) {
+      names.set(product.name, `name:${product.name}`);
+    }
+    for (const [name, value] of Array.from(names).sort(([a], [b]) => a.localeCompare(b))) {
+      options.push({ value, label: name });
+    }
+    return options;
+  }, [data.products]);
+  const overviewMonthly = useMemo<MonthMovement[]>(() => {
+    const now = new Date();
+    const nowTime = now.getTime();
+    return Array.from({ length: 6 }, (_, index) => {
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (5 - index), 1));
+      const rows = data.movements.filter((movement) => {
+        if (overviewMovementFilter !== "all") {
+          if (overviewMovementFilter.startsWith("name:")) {
+            const productName = overviewMovementFilter.slice("name:".length);
+            if (movement.productName !== productName) return false;
+          }
+        }
+        const time = new Date(movement.happenedAt).getTime();
+        const date = new Date(time);
+        return date.getUTCFullYear() === month.getUTCFullYear()
+          && date.getUTCMonth() === month.getUTCMonth()
+          && time <= nowTime;
+      });
+      const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+      return {
+        label: month.toLocaleString("en-US", { month: "short", timeZone: "UTC" }),
+        received: round(rows.filter((movement) => movement.type === "received").reduce((sum, movement) => sum + movement.quantity, 0)),
+        used: round(rows.filter((movement) => movement.type === "used").reduce((sum, movement) => sum + movement.quantity, 0)),
+      };
+    });
+  }, [data.movements, overviewMovementFilter]);
+  const activityMonthly = useMemo<MonthMovement[]>(() => {
+    const now = new Date();
+    const nowTime = now.getTime();
+    return Array.from({ length: 6 }, (_, index) => {
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (5 - index), 1));
+      const rows = data.movements.filter((movement) => {
+        if (activityMovementFilter !== "all") {
+          if (activityMovementFilter.startsWith("name:")) {
+            const productName = activityMovementFilter.slice("name:".length);
+            if (movement.productName !== productName) return false;
+          }
+        }
+        const time = new Date(movement.happenedAt).getTime();
+        const date = new Date(time);
+        return date.getUTCFullYear() === month.getUTCFullYear()
+          && date.getUTCMonth() === month.getUTCMonth()
+          && time <= nowTime;
+      });
+      const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+      return {
+        label: month.toLocaleString("en-US", { month: "short", timeZone: "UTC" }),
+        received: round(rows.filter((movement) => movement.type === "received").reduce((sum, movement) => sum + movement.quantity, 0)),
+        used: round(rows.filter((movement) => movement.type === "used").reduce((sum, movement) => sum + movement.quantity, 0)),
+      };
+    });
+  }, [data.movements, activityMovementFilter]);
   const prettyDate = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
 
   useEffect(() => {
@@ -297,6 +448,17 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
       .catch((error) => { if (active) { setLoadError(error instanceof Error ? error.message : "Unable to open your local database."); setLoading(false); } });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (loading || loadError) return;
+    window.procurementDesktop?.updateExpiryAlerts(
+      data.alerts
+        .map(({ type, productName, batchCode, expiryDate, daysUntilExpiry, atRisk, quantity, reorderLevel, unit }) => ({
+          type, productName, batchCode, expiryDate, daysUntilExpiry, atRisk, quantity, reorderLevel, unit,
+        })),
+      data.settings.email,
+    );
+  }, [data.alerts, data.settings.email, loadError, loading]);
 
   if (loading) return <div className="app-loading"><span className="app-loading-mark"><Database size={25} /></span><strong>Opening procurement inventory…</strong><p>Loading SQLite data from this device.</p></div>;
   if (loadError) return <div className="app-loading app-loading--error"><span className="app-loading-mark"><AlertCircle size={25} /></span><strong>Could&apos;t open your database</strong><p>{loadError}</p><button className="button button-primary" onClick={() => window.location.reload()}>Try again</button></div>;
@@ -332,7 +494,7 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
             <MetricCard title="Low stock items" value={data.stats.lowStockCount} detail="At or below reorder point" icon={TrendingDown} tone="amber" onClick={() => { setStatusFilter("low"); setCategoryFilter("all"); setQuery(""); navigate("inventory"); }} />
             <MetricCard title="Expiring soon" value={data.stats.expiringBatchCount} detail={`Batches within ${data.settings.expiryAlertDays} days`} icon={CalendarClock} tone="rose" onClick={() => navigate("alerts")} />
           </div>
-          <div className="overview-chart-grid"><MovementChart monthly={data.monthly} onViewActivity={() => navigate("activity")} /><StockHealth stats={data.stats} onAlerts={() => navigate("alerts")} /></div>
+          <div className="overview-chart-grid"><MovementChart monthly={overviewMonthly} onViewActivity={() => navigate("activity")} productFilter={overviewMovementFilter} productFilterOptions={overviewMovementOptions} onProductFilterChange={setOverviewMovementFilter} /><StockHealth stats={data.stats} onAlerts={() => navigate("alerts")} /></div>
           <div className="overview-bottom-grid"><InventoryTable products={data.products.slice(0, 5)} totalCount={data.products.length} compact onViewAll={() => { setQuery(""); setStatusFilter("all"); setCategoryFilter("all"); navigate("inventory"); }} onDetails={(id) => openModal("detail", id)} onAddProduct={() => openModal("create")} /><div className="right-stack"><AttentionCard alerts={data.alerts} onDetails={(id) => openModal("detail", id)} onViewAll={() => navigate("alerts")} /><ActivityCard movements={data.movements} onDetails={(id) => openModal("detail", id)} onViewAll={() => navigate("activity")} /></div></div>
           <div className="page-end"><span>Saved locally with SQLite <span>✳</span></span><button onClick={exportCSV}><Download size={14} /> Export inventory report</button></div>
         </>}
@@ -344,7 +506,7 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
           <div className="alert-stats"><div><CalendarClock size={18} /><span><strong>{data.stats.expiringBatchCount}</strong><small>expiring batches</small></span></div><div><TriangleAlertIcon /><span><strong>{data.stats.lowStockCount}</strong><small>low stock products</small></span></div><div><ClockIcon /><span><strong>{data.settings.expiryAlertDays} days</strong><small>expiry alert window</small></span></div></div>
           <section className="panel full-list-panel"><div className="panel-heading"><div><h2>All alerts <span className="count-badge">{data.alerts.length}</span></h2><p>Click an alert to see its product and batches</p></div></div><AlertRows alerts={data.alerts} onDetails={(id) => openModal("detail", id)} /></section></>}
         {view === "activity" && <><div className="page-intro inner-intro"><div><div className="page-kicker"><span /> WORKSPACE <i> / </i> STOCK ACTIVITY</div><h1>Stock activity</h1><p>Every stock movement, in one tidy timeline.</p></div><div className="intro-actions"><button className="button button-secondary" onClick={() => openModal("use")}><ArrowUpRight size={16} /> Log usage</button><button className="button button-primary" onClick={() => openModal("receive")}><Plus size={17} /> Add stock</button></div></div>
-          <div className="activity-page-grid"><MovementChart monthly={data.monthly} onViewActivity={() => document.getElementById("activity-history")?.scrollIntoView({ behavior: "smooth" })} /><div className="activity-explainer"><span><ArrowDownUp size={20} /></span><h2>Every movement matters.</h2><p>Keep your records up to date by receiving stock when it arrives and logging usage as you go.</p><div><strong>{number(data.stats.receivedThisMonth)}</strong><small>received this month</small></div><div><strong>{number(data.stats.usedThisMonth)}</strong><small>used this month</small></div></div></div>
+          <div className="activity-page-grid"><MovementChart monthly={activityMonthly} onViewActivity={() => document.getElementById("activity-history")?.scrollIntoView({ behavior: "smooth" })} productFilter={activityMovementFilter} productFilterOptions={overviewMovementOptions} onProductFilterChange={setActivityMovementFilter} /><div className="activity-explainer"><span><ArrowDownUp size={20} /></span><h2>Every movement matters.</h2><p>Keep your records up to date by receiving stock when it arrives and logging usage as you go.</p><div><strong>{number(data.stats.receivedThisMonth)}</strong><small>received this month</small></div><div><strong>{number(data.stats.usedThisMonth)}</strong><small>used this month</small></div></div></div>
           <section className="panel full-list-panel activity-history" id="activity-history"><div className="panel-heading"><div><h2>Activity history</h2><p>Your most recent stock movements</p></div><div className="activity-history-controls"><select className="activity-product-filter" aria-label="Filter by product" value={activityProductFilter} onChange={(event) => { setActivityProductFilter(event.target.value); setActivityLimit(20); }}><option value="all">All products</option>{data.products.map((product) => <option key={product.id} value={String(product.id)}>{product.name}</option>)}</select><select className="activity-supplier-filter" aria-label="Filter by supplier" value={activitySupplierFilter} onChange={(event) => { setActivitySupplierFilter(event.target.value); setActivityLimit(20); }}><option value="all">All suppliers</option><option value="none">No supplier recorded</option>{supplierOptions.map((supplier) => <option key={supplier.id} value={String(supplier.id)}>{supplier.name}</option>)}</select><div className="activity-filters">{[["all", "All"], ["received", "Received"], ["used", "Used"], ["discarded", "Discarded"]].map(([value, label]) => <button key={value} className={activityFilter === value ? "active" : ""} onClick={() => { setActivityFilter(value); setActivityLimit(20); }}>{label}</button>)}</div></div></div><ActivityRows movements={filteredMovements} onDetails={(id) => openModal("detail", id)} limit={activityLimit} emptyMessage="No movements match these filters." />{activityLimit < filteredMovements.length && <button className="panel-bottom-link" onClick={() => setActivityLimit((limit) => limit + 20)}>Show more activity <ArrowRight size={14} /></button>}</section></>}
       </main>
     </div>
@@ -404,7 +566,44 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
     </ModalShell>}
     {modal === "detail" && selected && <ModalShell close={() => setModal(null)} wide><div className="detail-header"><ProductImage product={selected} size="large" /><div><div className="detail-eyebrow">PRODUCT DETAILS <span>·</span> {selected.sku}</div><h2>{selected.name}</h2><p>{selected.category} <span>·</span> Tracked in {selected.unit}</p></div><StatusPill status={selected.status} /></div><ModalError message={formError} /><div className="detail-stats"><div><small>IN STOCK</small><strong>{number(selected.quantity)} <span>{selected.unit}</span></strong></div><div><small>AVG. MONTHLY USAGE</small><strong>{number(selected.averageMonthly)} <span>{selected.unit}</span></strong></div><div><small>REORDER POINT</small><strong>{number(selected.reorderLevel)} <span>{selected.unit}</span></strong></div><div><small>STOCK VALUE</small><strong>{money(selected.quantity * selected.unitCost)}</strong></div></div>{selected.supplierOffers.length > 0 && <section className="supplier-offers-detail"><div className="detail-section-heading"><h3>Supplier SKUs &amp; costs</h3></div><div className="supplier-offers-list">{selected.supplierOffers.map((offer) => <div className="supplier-offer-summary" key={offer.id}><strong>{offer.supplierName}</strong><span>SKU {offer.sku}</span><span>{money(offer.unitCost)} / unit</span></div>)}</div></section>}<div className="detail-section-heading"><div><h3>Batch inventory <span className="count-badge">{selected.batches.length}</span></h3><p>Batches nearest to expiry are shown first.</p></div><button className="text-link" onClick={() => openModal("help")}>About expiry-first usage <ArrowRight size={13} /></button></div><div className="batch-table-wrap"><table className="batch-table"><thead><tr><th>BATCH</th><th>SUPPLIER</th><th>SUPPLIER SKU</th><th>UNIT COST</th><th>RECEIVED</th><th>EXPIRY</th><th>REMAINING</th><th /></tr></thead><tbody>{selected.batches.map((batch, index) => <tr key={batch.id}><td><strong>{batch.batchCode}</strong>{index === 0 && <span className="fifo-tag">NEXT TO USE</span>}</td><td>{batch.supplierName ?? "Not recorded"}</td><td>{batch.supplierSku ?? "—"}</td><td>{batch.unitCost === null ? "—" : money(batch.unitCost)}</td><td>{dateLabel(batch.receivedDate, true)}</td><td><span>{dateLabel(batch.expiryDate, true)}</span>{batch.expiryDate && <small className={batch.daysUntilExpiry !== null && batch.daysUntilExpiry <= data.settings.expiryAlertDays ? "expiry-sub" : ""}>{expiryLabel(batch.daysUntilExpiry)}</small>}</td><td><strong>{number(batch.quantity)} {selected.unit}</strong></td><td>{batch.daysUntilExpiry !== null && batch.daysUntilExpiry < 0 && <button className="discard-link" disabled={busy} onClick={() => discardBatch(selected, batch.id, batch.batchCode)}>Discard</button>}</td></tr>)}</tbody></table>{!selected.batches.length && <div className="batch-empty">No stock on hand. Receive stock to create a batch.</div>}</div><p className="detail-footnote"><InfoIcon /> Average monthly usage = total usage over the last 12 calendar months divided by the number of months with recorded usage.</p><div className="detail-actions"><button className="delete-button" onClick={() => deleteProduct(selected)} disabled={busy}><Trash2 size={15} /> Delete</button><span /><button className="button button-secondary" onClick={() => openModal("edit", selected.id)}>Edit product</button><button className="button button-secondary" onClick={() => openModal("use", selected.id)}><ArrowUpRight size={15} /> Log usage</button><button className="button button-primary" onClick={() => openModal("receive", selected.id)}><Plus size={16} /> Add stock</button></div></ModalShell>}
     {modal === "edit" && selected && <ModalShell close={() => setModal(null)} wide><ModalHeading icon={<SlidersHorizontal size={20} />} title="Edit product" description={`Update the details for ${selected.name}.`} /><form onSubmit={(event) => submitForm(event, "update-product", "Product details updated.")}><ModalError message={formError} /><ProductFields product={selected} /><SupplierOfferFields offers={selected.supplierOffers} /><div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => openModal("detail", selected.id)}>Back</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Saving..." : "Save changes"}</button></div></form></ModalShell>}
-    {modal === "settings" && <ModalShell close={() => setModal(null)}><ModalHeading icon={<Settings2 size={20} />} title="Inventory settings" description="Make your alerts work for your inventory." /><form onSubmit={(event) => submitForm(event, "settings", "Alert settings saved.")}><ModalError message={formError} /><div className="form-grid"><label className="field field--full"><span>Expiry alert window <em>*</em></span><div className="input-with-suffix"><input name="expiryAlertDays" type="number" min="1" max="365" step="1" defaultValue={data.settings.expiryAlertDays} required /><span>days</span></div><small>We&apos;ll flag batches that expire within this many days.</small></label></div><div className="settings-info"><ShieldCheck size={18} /><div><strong>Low stock alerts</strong><p>Each product has its own reorder point. Edit a product to change it.</p></div></div><div className="settings-backup"><div><strong>Back up your data</strong><p>Download a copy of this device&apos;s SQLite database.</p></div><button type="button" onClick={exportDatabase}><Database size={14} /> Download .sqlite</button></div><div className="settings-danger"><div><strong>Start with a clean slate</strong><p>Remove all products, batches, and movement history.</p></div><button type="button" onClick={clearInventory} disabled={busy}>Clear inventory</button></div><div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Saving..." : "Save settings"}</button></div></form></ModalShell>}
+    {modal === "settings" && <ModalShell close={closeSettings}>
+      <ModalHeading icon={<Settings2 size={20} />} title="Inventory settings" description="Manage your inventory and email reminders." />
+      <form onSubmit={(event) => submitForm(event, "settings", "Settings saved.")}>
+        <ModalError message={formError} />
+        <div className="form-grid">
+          <label className="field field--full">
+            <span>Expiry alert window <em>*</em></span>
+            <div className="input-with-suffix"><input name="expiryAlertDays" type="number" min="1" max="365" step="1" defaultValue={data.settings.expiryAlertDays} required /><span>days</span></div>
+            <small>We&apos;ll flag batches that expire within this many days.</small>
+          </label>
+          <label className="field field--full">
+            <span>Notification email</span>
+            <input name="email" type="email" maxLength={254} autoComplete="email" defaultValue={data.settings.email} placeholder="you@example.com" />
+            <small>Daily expiry reminders will be sent here after a Gmail sender is set up below.</small>
+          </label>
+        </div>
+        <section className="settings-email">
+          <div className="settings-email-heading"><Mail size={17} /><div><strong>Daily email reminders</strong><p>Expired and expiring batches are emailed once a day at 10:30 AM local time.</p></div></div>
+          {!desktopEmailAvailable ? <p className="settings-email-note">Gmail delivery is available in the Windows desktop app. The browser/PWA version can save the recipient address, but cannot send email.</p> : <>
+            <div className="form-grid">
+              <label className="field field--full"><span>Gmail sender address</span><input type="email" autoComplete="username" value={emailSender} onChange={(event) => setEmailSender(event.target.value)} placeholder="your-sender@gmail.com" /><small>This Gmail account will send the reminder.</small></label>
+              <label className="field field--full"><span>Google App Password</span><input type="password" autoComplete="new-password" maxLength={32} value={emailAppPassword} onChange={(event) => setEmailAppPassword(event.target.value)} placeholder="16-character App Password" /><small>Use an App Password, not your normal Google password. Find it at myaccount.google.com/apppasswords after enabling 2-Step Verification.</small></label>
+            </div>
+            <p className="settings-email-status">{emailSenderConfigured ? `Sender saved on this device: ${savedEmailSender}.` : "No Gmail sender has been saved on this device yet."} Once saved, the App Password is encrypted locally.</p>
+            <ModalError message={emailSetupError} />
+            <div className="settings-email-actions">
+              <button type="button" className="button button-secondary" onClick={saveEmailSender} disabled={busy}>{busy ? "Saving..." : emailSenderConfigured ? "Update Gmail sender" : "Save Gmail sender"}</button>
+              <button type="button" className="button button-primary" onClick={sendTestEmail} disabled={busy || !emailSenderConfigured || emailSender.trim() !== savedEmailSender || Boolean(emailAppPassword) || !data.settings.email}>{busy ? "Working..." : "Send test email"}</button>
+            </div>
+            <p className="settings-email-note">Save the notification email above before testing. The desktop app needs to be running and online at the scheduled time; it starts with Windows by default.</p>
+          </>}
+        </section>
+        <div className="settings-info"><ShieldCheck size={18} /><div><strong>Low stock alerts</strong><p>Each product has its own reorder point. Edit a product to change it.</p></div></div>
+        <div className="settings-backup"><div><strong>Back up your data</strong><p>Download a copy of this device&apos;s SQLite database.</p></div><button type="button" onClick={exportDatabase}><Database size={14} /> Download .sqlite</button></div>
+        <div className="settings-danger"><div><strong>Start with a clean slate</strong><p>Remove all products, batches, and movement history.</p></div><button type="button" onClick={clearInventory} disabled={busy}>Clear inventory</button></div>
+        <div className="modal-actions"><button type="button" className="button button-secondary" onClick={closeSettings}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Saving..." : "Save settings"}</button></div>
+      </form>
+    </ModalShell>}
     {modal === "help" && <ModalShell close={() => setModal(null)}><ModalHeading icon={<Sparkles size={20} />} title="A little guide to expiry-first usage" description="Less guesswork, less waste, happier shelves." /><div className="help-list"><div><span>01</span><p><strong>First expiring, first out</strong>When you log usage, the batch expiring soonest is used first. If expiry dates match, it uses the older received batch first.</p></div><div><span>02</span><p><strong>Keep an eye on expiry</strong>Batches approaching their expiry date appear in Alerts. You can discard stock from batch details or choose Discard in Log usage; discarding requires a note.</p></div><div><span>03</span><p><strong>Know what might go to waste</strong>We estimate stock at risk using the last 12 calendar months of usage, divided by the number of months with recorded usage. It&apos;s a helpful forecast, not a guarantee.</p></div><div><span>04</span><p><strong>Make it yours</strong>This workspace starts empty. Add your own products whenever you&apos;re ready.</p></div></div><div className="modal-actions"><button className="button button-primary" onClick={() => setModal(null)}>Got it <Check size={16} /></button></div></ModalShell>}
     {modal === "install" && <ModalShell close={() => setModal(null)}><ModalHeading icon={<MonitorDown size={21} />} title="Procurement Inventory on your desktop" description="Keep your inventory just a click away." /><div className="install-copy"><p>Procurement Inventory can be installed as a standalone desktop app from a supported browser.</p><div><span>1</span>Open this page in Chrome or Edge.</div><div><span>2</span>Choose <strong>Install app</strong> from the address bar or browser menu.</div><div><span>3</span>Launch Procurement Inventory from your desktop or applications list.</div><p>Your inventory is stored in this browser&apos;s SQLite database. Installing keeps the same data on the same device and browser profile.</p></div><div className="modal-actions"><button className="button button-primary" onClick={() => setModal(null)}>Sounds good <Check size={16} /></button></div></ModalShell>}
   </div>;
