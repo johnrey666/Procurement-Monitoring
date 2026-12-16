@@ -187,6 +187,12 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
   const [emailAppPassword, setEmailAppPassword] = useState("");
   const [emailSenderConfigured, setEmailSenderConfigured] = useState(false);
   const [emailSetupError, setEmailSetupError] = useState("");
+  const [cloudScriptUrl, setCloudScriptUrl] = useState("");
+  const [cloudSyncToken, setCloudSyncToken] = useState("");
+  const [cloudReminderConfigured, setCloudReminderConfigured] = useState(false);
+  const [cloudSyncBusy, setCloudSyncBusy] = useState(false);
+  const [cloudSyncMessage, setCloudSyncMessage] = useState("");
+  const [cloudSyncError, setCloudSyncError] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const selected = data.products.find((product) => product.id === selectedId);
   const formProduct = data.products.find((product) => product.id === formProductId);
@@ -229,6 +235,21 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
         if (active) setEmailSetupError(error instanceof Error ? error.message : "Unable to load Gmail sender settings.");
       });
     return () => { active = false; };
+  }, []);
+  useEffect(() => {
+      let active = true;
+      const desktop = window.procurementDesktop;
+      if (!desktop) return () => { active = false; };
+      desktop.getCloudReminderStatus()
+        .then((status) => {
+          if (!active) return;
+          setCloudScriptUrl(status.scriptUrl);
+          setCloudReminderConfigured(status.configured);
+        })
+        .catch((error) => {
+          if (active) setCloudSyncError(error instanceof Error ? error.message : "Unable to load cloud reminder settings.");
+        });
+      return () => { active = false; };
   }, []);
 
   function navigate(next: View) { setView(next); setSidebarOpen(false); window.scrollTo({ top: 0, behavior: "smooth" }); }
@@ -310,6 +331,66 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
       setEmailSetupError(error instanceof Error ? error.message : "Unable to send the test email.");
     } finally {
       setBusy(false);
+    }
+  }
+  async function saveCloudReminderSettings() {
+    const desktop = window.procurementDesktop;
+    if (!desktop) {
+      setCloudSyncError("Cloud reminders can only be configured in the Windows desktop app.");
+      return;
+    }
+    setCloudSyncBusy(true);
+    setCloudSyncError("");
+    setCloudSyncMessage("");
+    try {
+      const status = await desktop.configureCloudReminders(cloudScriptUrl, cloudSyncToken);
+      setCloudScriptUrl(status.scriptUrl);
+      setCloudReminderConfigured(status.configured);
+      setCloudSyncToken("");
+      setCloudSyncMessage("Cloud reminders saved. Syncing your current alert snapshot…");
+    } catch (error) {
+      setCloudSyncError(error instanceof Error ? error.message : "Unable to save cloud reminder settings.");
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  }
+  async function syncCloudRemindersNow() {
+    const desktop = window.procurementDesktop;
+    if (!desktop) return;
+    setCloudSyncBusy(true);
+    setCloudSyncError("");
+    setCloudSyncMessage("");
+    try {
+      const result = await desktop.syncCloudReminderData(
+        data.alerts.map(({ type, productName, batchCode, expiryDate, daysUntilExpiry, atRisk, quantity, reorderLevel, unit }) => ({
+          type, productName, batchCode, expiryDate, daysUntilExpiry, atRisk, quantity, reorderLevel, unit,
+        })),
+        data.settings.email,
+      );
+      setCloudSyncMessage(`Cloud snapshot synced (${result.alerts} ${result.alerts === 1 ? "alert" : "alerts"}).`);
+    } catch (error) {
+      setCloudSyncError(error instanceof Error ? error.message : "Unable to sync cloud reminders.");
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  }
+  async function disableCloudReminderSettings() {
+    const desktop = window.procurementDesktop;
+    if (!desktop) return;
+    if (!window.confirm("Disable cloud reminders and clear the synced alert snapshot from Google Sheets?")) return;
+    setCloudSyncBusy(true);
+    setCloudSyncError("");
+    setCloudSyncMessage("");
+    try {
+      await desktop.disableCloudReminders();
+      setCloudReminderConfigured(false);
+      setCloudScriptUrl("");
+      setCloudSyncToken("");
+      setCloudSyncMessage("Cloud reminders disabled and the cloud alert snapshot was cleared.");
+    } catch (error) {
+      setCloudSyncError(error instanceof Error ? error.message : "Unable to disable cloud reminders.");
+    } finally {
+      setCloudSyncBusy(false);
     }
   }
   function closeSettings() {
@@ -459,6 +540,34 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
       data.settings.email,
     );
   }, [data.alerts, data.settings.email, loadError, loading]);
+  useEffect(() => {
+    if (!cloudReminderConfigured || loading || loadError) return;
+    const desktop = window.procurementDesktop;
+    if (!desktop) return;
+    let active = true;
+    const timeout = window.setTimeout(() => {
+      desktop.syncCloudReminderData(
+        data.alerts.map(({ type, productName, batchCode, expiryDate, daysUntilExpiry, atRisk, quantity, reorderLevel, unit }) => ({
+          type, productName, batchCode, expiryDate, daysUntilExpiry, atRisk, quantity, reorderLevel, unit,
+        })),
+        data.settings.email,
+      )
+        .then((result) => {
+          if (!active) return;
+          setCloudSyncError("");
+          setCloudSyncMessage(`Cloud snapshot synced (${result.alerts} ${result.alerts === 1 ? "alert" : "alerts"}).`);
+        })
+        .catch((error) => {
+          if (!active) return;
+          setCloudSyncMessage("");
+          setCloudSyncError(error instanceof Error ? error.message : "Unable to sync cloud reminders.");
+        });
+    }, 500);
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [cloudReminderConfigured, data.alerts, data.settings.email, loadError, loading]);
 
   if (loading) return <div className="app-loading"><span className="app-loading-mark"><Database size={25} /></span><strong>Opening procurement inventory…</strong><p>Loading SQLite data from this device.</p></div>;
   if (loadError) return <div className="app-loading app-loading--error"><span className="app-loading-mark"><AlertCircle size={25} /></span><strong>Could&apos;t open your database</strong><p>{loadError}</p><button className="button button-primary" onClick={() => window.location.reload()}>Try again</button></div>;
@@ -579,11 +688,11 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
           <label className="field field--full">
             <span>Notification email</span>
             <input name="email" type="email" maxLength={254} autoComplete="email" defaultValue={data.settings.email} placeholder="you@example.com" />
-            <small>Daily expiry reminders will be sent here after a Gmail sender is set up below.</small>
+            <small>On-device reminders use the Gmail sender below; cloud reminders send from the Google account that owns the script.</small>
           </label>
         </div>
         <section className="settings-email">
-          <div className="settings-email-heading"><Mail size={17} /><div><strong>Daily email reminders</strong><p>Expired and expiring batches are emailed once a day at 10:30 AM local time.</p></div></div>
+          <div className="settings-email-heading"><Mail size={17} /><div><strong>On-device email reminders</strong><p>When cloud reminders are off, inventory alerts are emailed once daily at 10:30 AM while the desktop app can run.</p></div></div>
           {!desktopEmailAvailable ? <p className="settings-email-note">Gmail delivery is available in the Windows desktop app. The browser/PWA version can save the recipient address, but cannot send email.</p> : <>
             <div className="form-grid">
               <label className="field field--full"><span>Gmail sender address</span><input type="email" autoComplete="username" value={emailSender} onChange={(event) => setEmailSender(event.target.value)} placeholder="your-sender@gmail.com" /><small>This Gmail account will send the reminder.</small></label>
@@ -595,7 +704,29 @@ export default function Dashboard({ initialData, onLogout }: { initialData: Dash
               <button type="button" className="button button-secondary" onClick={saveEmailSender} disabled={busy}>{busy ? "Saving..." : emailSenderConfigured ? "Update Gmail sender" : "Save Gmail sender"}</button>
               <button type="button" className="button button-primary" onClick={sendTestEmail} disabled={busy || !emailSenderConfigured || emailSender.trim() !== savedEmailSender || Boolean(emailAppPassword) || !data.settings.email}>{busy ? "Working..." : "Send test email"}</button>
             </div>
-            <p className="settings-email-note">Save the notification email above before testing. The desktop app needs to be running and online at the scheduled time; it starts with Windows by default.</p>
+            <p className="settings-email-note">Save the notification email above before testing. The desktop app must be running and online at send time. The local Gmail sender is not used while cloud reminders are enabled.</p>
+          </>}
+        </section>
+        <section className="settings-email cloud-reminders">
+          <div className="settings-email-heading"><Mail size={17} /><div><strong>Cloud email reminders</strong><p>Sync alert details to a private Google Sheet and send from your Google account, even while this laptop is off.</p></div></div>
+          {!desktopEmailAvailable ? <p className="settings-email-note">Cloud reminders can only be configured in the Windows desktop app.</p> : <>
+            <ol className="cloud-reminder-steps">
+              <li>In <a href="https://script.google.com/" target="_blank" rel="noreferrer">Google Apps Script</a>, create a project, set its time zone, paste the repository&apos;s <code>apps-script/Code.gs</code>, and run <code>setup()</code>.</li>
+              <li>Deploy as a Web App that executes as you and allows anyone to access it. Copy the Web App URL and <code>SYNC_TOKEN</code> from the setup log.</li>
+            </ol>
+            <div className="form-grid">
+              <label className="field field--full"><span>Apps Script Web App URL</span><input type="url" autoComplete="url" value={cloudScriptUrl} onChange={(event) => setCloudScriptUrl(event.target.value)} placeholder="https://script.google.com/macros/s/.../exec" /><small>Use the deployed URL ending in /exec.</small></label>
+              <label className="field field--full"><span>Sync token</span><input type="password" autoComplete="off" value={cloudSyncToken} onChange={(event) => setCloudSyncToken(event.target.value)} placeholder={cloudReminderConfigured ? "Saved securely; enter only to replace" : "Paste SYNC_TOKEN from Apps Script setup log"} /><small>The token is encrypted locally with Windows secure storage.</small></label>
+            </div>
+            <p className="settings-email-status">{cloudReminderConfigured ? "Cloud reminders are enabled. The last synced alert snapshot is stored in your Google Sheet." : "Cloud reminders are not configured."}{!data.settings.email && " Save a notification email above to receive messages."}</p>
+            {cloudSyncError && <ModalError message={cloudSyncError} />}
+            {cloudSyncMessage && <p className="settings-email-status" role="status">{cloudSyncMessage}</p>}
+            <div className="settings-email-actions">
+              <button type="button" className="button button-secondary" onClick={saveCloudReminderSettings} disabled={cloudSyncBusy || !cloudScriptUrl.trim()}>{cloudSyncBusy ? "Working..." : cloudReminderConfigured ? "Save cloud settings" : "Enable cloud reminders"}</button>
+              {cloudReminderConfigured && <button type="button" className="button button-secondary" onClick={syncCloudRemindersNow} disabled={cloudSyncBusy}>{cloudSyncBusy ? "Working..." : "Sync now"}</button>}
+              {cloudReminderConfigured && <button type="button" className="button button-secondary" onClick={disableCloudReminderSettings} disabled={cloudSyncBusy}>Disable cloud reminders</button>}
+            </div>
+            <p className="settings-email-note">Only current alert details and the notification address sync—not full inventory, suppliers, costs, or movement history. Cloud emails come from the Google account that owns the script. Google controls its free quotas, trigger timing is approximate, and the laptop must sync again after inventory changes.</p>
           </>}
         </section>
         <div className="settings-info"><ShieldCheck size={18} /><div><strong>Low stock alerts</strong><p>Each product has its own reorder point. Edit a product to change it.</p></div></div>

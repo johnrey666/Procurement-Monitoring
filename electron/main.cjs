@@ -69,6 +69,141 @@ function getEmailSenderPath() {
   return path.join(app.getPath("userData"), "email-sender.enc");
 }
 
+function getCloudReminderConfigPath() {
+  return path.join(app.getPath("userData"), "cloud-reminders.enc");
+}
+
+function isValidCloudScriptUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" &&
+      url.hostname === "script.google.com" &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      /^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url.pathname) &&
+      !url.search &&
+      !url.hash;
+  } catch {
+    return false;
+  }
+}
+
+async function loadCloudReminderConfig() {
+  let encrypted;
+  try {
+    encrypted = await fs.promises.readFile(getCloudReminderConfigPath(), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  if (!await safeStorage.isAsyncEncryptionAvailable()) {
+    throw new Error("Secure storage is unavailable on this device.");
+  }
+
+  try {
+    const result = await safeStorage.decryptStringAsync(Buffer.from(encrypted, "base64"));
+    const saved = JSON.parse(result.result);
+    if (!saved || !isValidCloudScriptUrl(saved.scriptUrl) ||
+        typeof saved.token !== "string" || saved.token.length < 32) {
+      throw new Error("Saved cloud reminder settings are invalid.");
+    }
+    return { scriptUrl: saved.scriptUrl, token: saved.token };
+  } catch (error) {
+    console.error("Unable to read saved cloud reminder settings", error);
+    throw new Error("Saved cloud reminder settings could not be read. Configure them again.");
+  }
+}
+
+async function saveCloudReminderConfig(scriptUrl, token) {
+  if (!isValidCloudScriptUrl(scriptUrl)) {
+    throw new Error("Enter the Google Apps Script Web App URL ending in /exec.");
+  }
+  const existing = await loadCloudReminderConfig();
+  const normalizedToken = typeof token === "string" ? token.trim() : "";
+  if (existing && existing.scriptUrl !== scriptUrl && !normalizedToken) {
+    throw new Error("Enter the SYNC_TOKEN for the new Apps Script deployment.");
+  }
+  const savedToken = normalizedToken || existing?.token;
+  if (!savedToken || savedToken.length < 32 || savedToken.length > 128) {
+    throw new Error("Enter the SYNC_TOKEN from the Apps Script setup log.");
+  }
+  if (!await safeStorage.isAsyncEncryptionAvailable()) {
+    throw new Error("Secure credential storage is unavailable on this device.");
+  }
+  const encrypted = await safeStorage.encryptStringAsync(JSON.stringify({
+    scriptUrl,
+    token: savedToken,
+  }));
+  await fs.promises.writeFile(getCloudReminderConfigPath(), encrypted.toString("base64"), "utf8");
+  return { scriptUrl, configured: true };
+}
+
+async function postCloudReminderSnapshot(config, alerts, recipientEmail) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const response = await net.fetch(config.scriptUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        token: config.token,
+        recipient: recipientEmail,
+        alerts,
+      }),
+      signal: controller.signal,
+    });
+    const responseText = await response.text();
+    if (!response.ok) {
+      throw new Error(`Cloud sync failed with HTTP ${response.status}.`);
+    }
+    let result;
+    try {
+      result = JSON.parse(responseText);
+    } catch {
+      throw new Error("Cloud sync returned an unexpected response. Check that the Web App is deployed for anyone to access.");
+    }
+    if (!result.ok) {
+      throw new Error(typeof result.error === "string" ? result.error : "Cloud sync was rejected.");
+    }
+    return result;
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw new Error("Cloud sync timed out. Check your internet connection and try again.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function syncCloudReminderSnapshot(alerts, recipientEmail) {
+  const config = await loadCloudReminderConfig();
+  if (!config) throw new Error("Configure cloud email reminders first.");
+  if (typeof recipientEmail !== "string" ||
+      (recipientEmail && !isValidEmailAddress(recipientEmail))) {
+    throw new Error("Save a valid notification email address before syncing.");
+  }
+  const normalizedAlerts = normalizeExpiryAlerts(alerts);
+  if (!Array.isArray(alerts) || normalizedAlerts.length !== alerts.length) {
+    throw new Error("The alert snapshot contains invalid data and was not synced.");
+  }
+  if (normalizedAlerts.length > 5000) {
+    throw new Error("The alert list is too large to sync.");
+  }
+  return postCloudReminderSnapshot(config, normalizedAlerts, recipientEmail);
+}
+
+async function disableCloudReminderConfig() {
+  const config = await loadCloudReminderConfig();
+  if (config) await postCloudReminderSnapshot(config, [], "");
+  try {
+    await fs.promises.unlink(getCloudReminderConfigPath());
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+
 function loadReminderState() {
   try {
     const saved = JSON.parse(fs.readFileSync(getReminderStatePath(), "utf8"));
@@ -520,6 +655,7 @@ async function sendDailyExpiryEmail(today) {
 
   emailSendInProgress = true;
   try {
+    if (await loadCloudReminderConfig()) return;
     const sender = await loadEmailSender();
     if (!sender) {
       nextEmailRetryAt = Date.now() + 5 * 60_000;
@@ -600,6 +736,30 @@ function assertTrustedRenderer(event) {
 }
 
 async function registerEmailHandlers() {
+  ipcMain.handle("cloud-reminders:status", async (event) => {
+    assertTrustedRenderer(event);
+    const config = await loadCloudReminderConfig();
+    return {
+      scriptUrl: config?.scriptUrl ?? "",
+      configured: Boolean(config),
+    };
+  });
+  ipcMain.handle("cloud-reminders:configure", async (event, scriptUrl, token) => {
+    assertTrustedRenderer(event);
+    return saveCloudReminderConfig(
+      typeof scriptUrl === "string" ? scriptUrl.trim() : "",
+      typeof token === "string" ? token : "",
+    );
+  });
+  ipcMain.handle("cloud-reminders:sync", async (event, alerts, recipientEmail) => {
+    assertTrustedRenderer(event);
+    return syncCloudReminderSnapshot(alerts, recipientEmail);
+  });
+  ipcMain.handle("cloud-reminders:disable", async (event) => {
+    assertTrustedRenderer(event);
+    await disableCloudReminderConfig();
+    return true;
+  });
   ipcMain.handle("email:status", async (event) => {
     assertTrustedRenderer(event);
     const sender = await loadEmailSender();
