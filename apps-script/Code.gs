@@ -19,6 +19,11 @@ function setup() {
     properties.setProperty("SYNC_TOKEN", token);
   }
 
+  function setup() {
+    const properties = PropertiesService.getScriptProperties();
+    let token = properties
+  }
+
   let spreadsheetId = properties.getProperty("SPREADSHEET_ID");
   if (!spreadsheetId) {
     const spreadsheet = SpreadsheetApp.create("Procurement Monitoring Alerts");
@@ -53,7 +58,7 @@ function doPost(event) {
 
     if (!Array.isArray(payload.alerts) || payload.alerts.length > 5000) {
       return jsonResponse_({ ok: false, error: "Invalid alert snapshot." });
-    }
+    } 
     const recipient = typeof payload.recipient === "string" ? payload.recipient.trim() : "";
     if (recipient && !isValidEmail_(recipient)) {
       return jsonResponse_({ ok: false, error: "Invalid recipient email address." });
@@ -116,23 +121,26 @@ function sendDailyReminder() {
 
     const counts = { expired: 0, expiring: 0, low: 0, forecast: 0 };
     alerts.forEach((alert) => counts[alert[0]]++);
-    const dateLabel = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "EEE, MMM d, yyyy");
+    const dateLabel = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "EEEE, MMMM d, yyyy");
     const subject = "Inventory attention summary: " + alerts.length + (alerts.length === 1 ? " alert" : " alerts") + " to review";
     const text = [
       "DAILY INVENTORY ATTENTION SUMMARY",
       "Report date: " + dateLabel,
+      "Alerts needing attention: " + alerts.length,
       "Expired: " + counts.expired + " | Expiring soon: " + counts.expiring +
         " | Low stock: " + counts.low + " | Forecast risk: " + counts.forecast,
       "",
-      "ALERT DETAILS",
+      "BATCH DETAILS",
     ].concat(alerts.map(formatAlertText_)).concat([
       "",
       "Open Procurement Monitoring and review Alerts & insights.",
     ]).join("\n");
     const html = formatAlertHtml_(alerts, counts, dateLabel);
 
-    GmailApp.sendEmail(recipient, subject, text, { htmlBody: html });
+    // Reserve today's send before calling Gmail. This prevents concurrent or
+    // retried trigger executions from sending the same reminder twice.
     properties.setProperty("LAST_SENT_DATE", today);
+    GmailApp.sendEmail(recipient, subject, text, { htmlBody: html });
     console.log("Daily inventory reminder sent to " + recipient + ".");
   } finally {
     lock.releaseLock();
@@ -164,35 +172,101 @@ function formatAlertText_(alert) {
     low: "LOW STOCK",
     forecast: "FORECAST RISK",
   }[alert[0]];
-  const details = [];
-  if (alert[2]) details.push("Batch " + alert[2]);
-  if (alert[3]) details.push("Expiry: " + alert[3]);
-  if (alert[4] !== "") details.push(expiryStatus_(alert[0], alert[4]));
-  if (alert[5] !== "") details.push("Remaining: " + alert[5] + (alert[6] ? " " + alert[6] : ""));
-  if (alert[7] !== "") details.push("At risk: ~" + alert[7] + (alert[6] ? " " + alert[6] : ""));
-  if (alert[8] !== "") details.push("Reorder at: " + alert[8]);
-  return "- " + type + ": " + alert[1] + (details.length ? " | " + details.join(" | ") : "");
+  const batch = alert[2] ? "Batch " + alert[2] : "Batch not recorded";
+  const quantity = alert[5] !== "" && alert[6]
+    ? alert[5] + " " + alert[6] + " remaining"
+    : "Remaining quantity not recorded";
+  return "- " + type + ": " + alert[1] +
+    " | " + batch +
+    " | " + expiryStatus_(alert[0], alert[4], alert[7], alert[8]) +
+    " | Expiry: " + formatAlertDate_(alert[3]) +
+    " | " + quantity;
 }
 
 function formatAlertHtml_(alerts, counts, dateLabel) {
   const rows = alerts.map((alert) => {
-    const detail = formatAlertText_(alert).slice(2);
-    return "<tr><td style=\"padding:9px;border-bottom:1px solid #e8eee8\">" +
-      escapeHtml_(detail) + "</td></tr>";
+    const statusConfig = {
+      expired: ["Expired", "background:#fff0ed;color:#a94f3e;"],
+      expiring: ["Expiring soon", "background:#fff6e8;color:#9a6a20;"],
+      low: ["Low stock", "background:#fff1ed;color:#b34d36;"],
+      forecast: ["Forecast risk", "background:#eef4ff;color:#4d6598;"],
+    }[alert[0]];
+    const batch = alert[2]
+      ? "<div style=\"margin-top:4px;font-size:12px;color:#78877c;\">Batch " + escapeHtml_(alert[2]) + "</div>"
+      : "";
+    const quantity = alert[5] !== "" && alert[6]
+      ? escapeHtml_(alert[5] + " " + alert[6])
+      : "&#8212;";
+    return "<tr>" +
+      "<td style=\"padding:13px 10px;border-bottom:1px solid #edf1ed;vertical-align:top;\"><span style=\"display:inline-block;padding:5px 8px;border-radius:5px;font-size:11px;font-weight:bold;white-space:nowrap;" + statusConfig[1] + "\">" + statusConfig[0] + "</span></td>" +
+      "<td style=\"padding:13px 10px;border-bottom:1px solid #edf1ed;vertical-align:top;font-size:13px;font-weight:bold;color:#34483a;\">" + escapeHtml_(alert[1]) + batch + "</td>" +
+      "<td style=\"padding:13px 10px;border-bottom:1px solid #edf1ed;vertical-align:top;font-size:12px;color:#53675a;white-space:nowrap;\">" + escapeHtml_(formatAlertDate_(alert[3])) +
+      "<div style=\"margin-top:4px;color:#89968c;\">" + escapeHtml_(expiryStatus_(alert[0], alert[4], alert[7], alert[8])) + "</div></td>" +
+      "<td style=\"padding:13px 10px;border-bottom:1px solid #edf1ed;vertical-align:top;font-size:12px;color:#53675a;white-space:nowrap;\">" + quantity + "</td>" +
+      "</tr>";
   }).join("");
-  return "<div style=\"font-family:Arial,sans-serif;color:#34483a;max-width:680px\">" +
-    "<p style=\"color:#78877c\">" + escapeHtml_(dateLabel) + "</p>" +
-    "<h2>Daily inventory attention summary</h2>" +
-    "<p>Expired: " + counts.expired + " · Expiring soon: " + counts.expiring +
-    " · Low stock: " + counts.low + " · Forecast risk: " + counts.forecast + "</p>" +
-    "<table style=\"width:100%;border-collapse:collapse\"><tbody>" + rows + "</tbody></table>" +
-    "<p>Open Procurement Monitoring and review Alerts &amp; insights.</p></div>";
+  const content =
+    "<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"margin:0 0 22px;border-collapse:separate;border-spacing:6px 0;\"><tr>" +
+    summaryCard_("EXPIRED", counts.expired, "#fff2ef", "#a94f3e", "#713d34") +
+    summaryCard_("EXPIRING SOON", counts.expiring, "#fff7e9", "#9a6a20", "#70572e") +
+    summaryCard_("LOW STOCK", counts.low, "#fff1ed", "#b34d36", "#7f3d31") +
+    summaryCard_("FORECAST RISK", counts.forecast, "#eef4ff", "#4d6598", "#465879") +
+    "</tr></table>" +
+    "<h2 style=\"margin:0 0 8px;font-size:15px;color:#34483a;\">Inventory alerts to review</h2>" +
+    "<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border-collapse:collapse;\"><thead><tr style=\"background:#f6f8f6;text-align:left;\">" +
+    "<th style=\"padding:10px;font-size:10px;letter-spacing:.5px;color:#78877c;\">STATUS</th>" +
+    "<th style=\"padding:10px;font-size:10px;letter-spacing:.5px;color:#78877c;\">ITEM / BATCH</th>" +
+    "<th style=\"padding:10px;font-size:10px;letter-spacing:.5px;color:#78877c;\">EXPIRY</th>" +
+    "<th style=\"padding:10px;font-size:10px;letter-spacing:.5px;color:#78877c;\">REMAINING</th>" +
+    "</tr></thead><tbody>" + rows + "</tbody></table>";
+  return emailHtmlShell_(alerts.length + (alerts.length === 1 ? " alert needs your attention" : " alerts need your attention"), dateLabel, content);
 }
 
-function expiryStatus_(type, days) {
-  if (type === "expired") return "Expired " + Math.abs(days) + " days ago";
-  if (type === "expiring") return days === 0 ? "Expires today" : "Expires in " + days + " days";
+function expiryStatus_(type, days, atRisk, reorderLevel) {
+  if (type === "low") {
+    return reorderLevel !== "" ? "Low stock · reorder at " + reorderLevel : "Low stock";
+  }
+  if (type === "forecast") {
+    return atRisk !== "" ? "Forecast risk · ~" + atRisk + " may expire unused" : "Forecast risk";
+  }
+  if (type === "expired") {
+    if (days !== "" && days < 0) {
+      const elapsed = Math.abs(days);
+      return elapsed === 1 ? "Expired yesterday" : "Expired " + elapsed + " days ago";
+    }
+    return "Expired";
+  }
+  if (days === 0) return "Expires today";
+  if (days === 1) return "Expires tomorrow";
+  if (days !== "") return "Expires in " + days + " days";
   return "";
+}
+
+function formatAlertDate_(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) return "Not recorded";
+  const parts = value.split("-");
+  const date = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+  return Utilities.formatDate(date, "UTC", "MMM d, yyyy");
+}
+
+function summaryCard_(label, count, background, labelColor, countColor) {
+  return "<td style=\"width:25%;padding:12px 10px;background:" + background + ";border-radius:8px;\">" +
+    "<div style=\"font-size:11px;font-weight:bold;letter-spacing:.5px;color:" + labelColor + ";\">" + label + "</div>" +
+    "<div style=\"margin-top:5px;font-size:22px;font-weight:bold;color:" + countColor + ";\">" + count + "</div></td>";
+}
+
+function emailHtmlShell_(title, dateLabel, content) {
+  return "<!doctype html><html lang=\"en\"><body style=\"margin:0;padding:24px 12px;background:#f3f6f3;font-family:Arial,Helvetica,sans-serif;color:#29382f;\">" +
+    "<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border-collapse:collapse;\"><tr><td align=\"center\">" +
+    "<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"max-width:680px;border-collapse:collapse;background:#ffffff;border:1px solid #e5ebe5;border-radius:12px;overflow:hidden;\">" +
+    "<tr><td style=\"padding:22px 28px;background:#286449;color:#ffffff;\"><div style=\"font-size:11px;font-weight:bold;letter-spacing:1.4px;\">PROCUREMENT MONITORING</div>" +
+    "<div style=\"margin-top:5px;font-size:13px;color:#d9eadf;\">Inventory email</div></td></tr>" +
+    "<tr><td style=\"padding:28px 28px 8px;\"><div style=\"font-size:12px;color:#78877c;\">" + escapeHtml_(dateLabel) + "</div>" +
+    "<h1 style=\"margin:8px 0 10px;font-size:24px;line-height:1.3;color:#26382c;\">" + escapeHtml_(title) + "</h1>" +
+    "<p style=\"margin:0 0 22px;font-size:14px;line-height:1.6;color:#68776c;\">Here is your daily summary of inventory that needs attention.</p>" +
+    content + "</td></tr>" +
+    "<tr><td style=\"padding:18px 28px;border-top:1px solid #edf1ed;font-size:11px;line-height:1.6;color:#89968c;\">This message was sent by Procurement Monitoring. Review your inventory in the desktop app.</td></tr>" +
+    "</table></td></tr></table></body></html>";
 }
 
 function ensureAlertSheet_(spreadsheetId) {
